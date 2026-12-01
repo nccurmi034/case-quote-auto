@@ -279,9 +279,10 @@ def _validate_value(f: FieldDef, value: Any) -> None:
             float(value)
         elif f.type == "bool" and not isinstance(value, bool):
             raise ValueError
-        elif f.type == "enum" and value not in f.options:
+        elif f.type == "enum" and value not in f.options and not f.options_pending:
             raise ValueError
-        elif f.type == "multi" and not set(value) <= set(f.options):
+        elif f.type == "multi" and (not isinstance(value, list)
+                                    or (not set(value) <= set(f.options) and not f.options_pending)):
             raise ValueError
         elif f.type == "email" and "@" not in str(value):
             raise ValueError

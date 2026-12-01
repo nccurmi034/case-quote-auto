@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
+FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "config"  # 測試專用設定
 from casemgr import cases as C
-from casemgr.config import CONFIG_DIR, industry_from_dict, load_config
+from casemgr.config import industry_from_dict, load_config
 from casemgr.costing import case_items, compute_items
 from casemgr.db import connect
 from casemgr.formula import FormulaError, evaluate, names
@@ -16,7 +17,7 @@ from casemgr.pricing import PricingError, calculate_quote
 from casemgr.quotes import save_quote_version
 from casemgr.xlsx_config import export_industry, import_industry, validate_and_save
 
-CFG = load_config()
+CFG = load_config(FIX)
 
 
 # ---------- 公式引擎 ----------
@@ -61,7 +62,7 @@ def test_formula_errors():
 # ---------- 設定檢查與算例 ----------
 
 def _event_dict():
-    return json.loads((CONFIG_DIR / "industries" / "event.json").read_text(encoding="utf-8"))
+    return json.loads((FIX / "industries" / "event.json").read_text(encoding="utf-8"))
 
 
 def test_configs_pass_regression():
@@ -119,7 +120,7 @@ def test_renovation_rush_and_clinic():
 # ---------- XLSX ----------
 
 def test_xlsx_roundtrip(tmp_path):
-    shutil.copytree(CONFIG_DIR, tmp_path / "config")
+    shutil.copytree(FIX, tmp_path / "config")
     ind = CFG.industries["renovation"]
     d = import_industry(export_industry(ind))
     assert d["pricing_items"] == ind.raw["pricing_items"] and d["params"] == ind.raw["params"]
@@ -130,7 +131,7 @@ def test_xlsx_roundtrip(tmp_path):
 
 
 def test_xlsx_bad_import_not_saved(tmp_path):
-    shutil.copytree(CONFIG_DIR, tmp_path / "config")
+    shutil.copytree(FIX, tmp_path / "config")
     d = import_industry(export_industry(CFG.industries["event"]))
     d["params"]["stage_fee"] = "99999"
     before = (tmp_path / "config" / "industries" / "event.json").read_text(encoding="utf-8")
@@ -158,7 +159,7 @@ PRINTING = {
 
 def test_fourth_industry_by_config_only(tmp_path):
     cfg_dir = tmp_path / "config"
-    shutil.copytree(CONFIG_DIR, cfg_dir)
+    shutil.copytree(FIX, cfg_dir)
     (cfg_dir / "industries" / "printing.json").write_text(json.dumps(PRINTING, ensure_ascii=False), encoding="utf-8")
     t = json.loads((cfg_dir / "tenants.json").read_text(encoding="utf-8"))
     t["tenants"].append({"code": "yinhe", "name": "印禾印刷", "industry": "printing",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from typing import Optional
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,8 @@ class FieldDef:
     type: str
     required: bool
     options: tuple[str, ...] = ()
+    options_pending: bool = False      # 選項不完整（待企業提供），暫不阻擋清單外的值
+    source: str = ""                   # 企劃書依據
 
 
 @dataclass(frozen=True, eq=False)
@@ -27,10 +30,11 @@ class Industry:
     followup_workdays: int
     quote_valid_days: int
     quote_remind_days: int
-    mgmt_fee_rate: Decimal
-    target_margin: Decimal
-    min_margin: Decimal
+    mgmt_fee_rate: Optional[Decimal]   # None＝待提供，試算會被阻擋
+    target_margin: Optional[Decimal]
+    min_margin: Optional[Decimal]
     fields: tuple[FieldDef, ...]
+    pending: tuple = ()                # 待企業提供的設定（{"項目","影響"}）
     params: dict = field(default_factory=dict)          # 參數（單價等）
     derived: tuple = ()                                 # ((代碼, 名稱, 公式), ...)
     pricing_items: tuple = ()                           # ((代碼, 名稱, 公式), ...)
@@ -64,13 +68,14 @@ VALID_TYPES = {"text", "email", "date", "number", "bool", "enum", "multi"}
 def _field(d: dict) -> FieldDef:
     if d["type"] not in VALID_TYPES:
         raise ValueError(f"欄位 {d['code']} 型別不合法：{d['type']}")
-    if d["type"] in {"enum", "multi"} and not d.get("options"):
+    if d["type"] in {"enum", "multi"} and not d.get("options") and not d.get("options_pending"):
         raise ValueError(f"欄位 {d['code']} 為列舉但沒有選項")
-    return FieldDef(d["code"], d["label"], d["type"], bool(d.get("required")), tuple(d.get("options", ())))
+    return FieldDef(d["code"], d["label"], d["type"], bool(d.get("required")), tuple(d.get("options", ())),
+                    bool(d.get("options_pending")), d.get("source", ""))
 
 
-def _rate(value: str, name: str) -> Decimal:
-    r = Decimal(value)
+def _rate(value, name: str) -> Decimal:
+    r = Decimal(str(value))
     if not (Decimal(0) <= r < Decimal(1)):
         raise ValueError(f"{name} 必須介於 0 與 1 之間：{value}")
     return r
@@ -96,8 +101,9 @@ def industry_from_dict(d: dict, name: str = "設定", lead_codes: set[str] = LEA
         if int(d[k]) < 0:
             raise ValueError(f"{name} {k} 不可為負數")
     p = d["pricing"]
-    target, minimum = _rate(p["target_margin"], "目標毛利率"), _rate(p["min_margin"], "最低毛利率")
-    if minimum > target:
+    opt = lambda k, label: None if p.get(k) in (None, "", "None", "待提供") else _rate(p[k], label)  # noqa: E731
+    fee, target, minimum = opt("mgmt_fee_rate", "管理費率"), opt("target_margin", "目標毛利率"), opt("min_margin", "最低毛利率")
+    if target is not None and minimum is not None and minimum > target:
         raise ValueError(f"{name} 最低毛利率不可高於目標毛利率")
     params = {k: str(v) for k, v in (d.get("params") or {}).items()}
     for k, v in params.items():
@@ -119,8 +125,9 @@ def industry_from_dict(d: dict, name: str = "設定", lead_codes: set[str] = LEA
         followup_workdays=int(d["followup_workdays"]),
         quote_valid_days=int(d["quote_valid_days"]),
         quote_remind_days=int(d["quote_remind_days"]),
-        mgmt_fee_rate=_rate(p["mgmt_fee_rate"], "管理費率"),
+        mgmt_fee_rate=fee,
         target_margin=target, min_margin=minimum, fields=fields,
+        pending=tuple(d.get("pending", [])),
         params=params, derived=derived, pricing_items=items,
         regression=tuple(d.get("regression", [])), raw=d,
     )
@@ -133,6 +140,22 @@ def industry_from_dict(d: dict, name: str = "設定", lead_codes: set[str] = LEA
 
 def load_industry(path: Path) -> Industry:
     return industry_from_dict(json.loads(path.read_text(encoding="utf-8")), path.name)
+
+
+def pending_items(cfg: "Config") -> list[dict]:
+    """列出所有待企業提供的設定，供介面提示與提問文件使用。"""
+    out = []
+    for t in cfg.tenants:
+        if not t.get("staff"):
+            out.append({"範圍": t["name"], "項目": "人員名單（姓名、角色：業務／業務主管／總經理、信箱）",
+                        "影響": "未設定前無法核准報價、寄送副本與週報"})
+    for ind in cfg.industries.values():
+        for item in ind.pending:
+            if isinstance(item, dict):
+                out.append({"範圍": ind.name, "項目": item.get("項目", ""), "影響": item.get("影響", "")})
+            else:
+                out.append({"範圍": ind.name, "項目": str(item), "影響": ""})
+    return out
 
 
 def load_config(config_dir: Path = CONFIG_DIR) -> Config:
