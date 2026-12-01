@@ -1,0 +1,63 @@
+name: Sync weekly report to Google Sheets
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: First report date (YYYY-MM-DD)
+        required: true
+        type: string
+      end:
+        description: Last report date (YYYY-MM-DD, inclusive)
+        required: true
+        type: string
+      dry_run:
+        description: Validate the source without writing to Google Sheets
+        default: true
+        type: boolean
+
+concurrency:
+  group: sheets-weekly-report
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, Windows, casemgr-sheets]
+    environment: google-sheets
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 10
+    env:
+      CASEMGR_DB: ${{ vars.CASEMGR_DB }}
+      CASEMGR_CONFIG: ${{ vars.CASEMGR_CONFIG }}
+      SHEETS_TENANT_CODE: ${{ vars.SHEETS_TENANT_CODE }}
+      SHEETS_SPREADSHEET_ID: ${{ vars.SHEETS_SPREADSHEET_ID }}
+      REPORT_START: ${{ inputs.start }}
+      REPORT_END: ${{ inputs.end }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Validate report source
+        run: python scripts/sync_weekly_report.py --start "$env:REPORT_START" --end "$env:REPORT_END" --dry-run
+      - name: Authenticate to Google
+        if: ${{ !inputs.dry_run }}
+        id: google
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/spreadsheets
+          create_credentials_file: false
+      - name: Publish weekly report
+        if: ${{ !inputs.dry_run }}
+        env:
+          SHEETS_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: python scripts/sync_weekly_report.py --start "$env:REPORT_START" --end "$env:REPORT_END"

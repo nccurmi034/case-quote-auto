@@ -61,6 +61,18 @@
 
 ## 執行方式
 
+安裝 Node.js（含 npm）與 uv，並確認兩者都已加入 PATH。在專案根目錄執行：
+
+```bash
+npm install
+npm run dev
+npm test
+```
+
+`npm install` 透過 uv 準備 Python 3.12 與 `requirements.txt` 的依賴。`npm run dev` 啟動後，開啟 http://127.0.0.1:8501，按 Ctrl+C 停止伺服器。`npm test` 可在另一個終端機執行。
+
+也可以直接用 Python 啟動：
+
 需要 Python 3.11 以上。
 
 ```bash
@@ -73,6 +85,32 @@ streamlit run app.py               # 瀏覽器開啟 http://localhost:8501
 ```
 
 資料庫位置可用環境變數 `CASEMGR_DB` 指定，預設為 `data/casemgr.db`（已排除於 git）。
+
+### 同步主管週報到 Google Sheets
+
+GitHub Actions 可手動把單一公司的週報統計寫入指定試算表的「主管週報」分頁。業務資料仍由 Streamlit 與 SQLite 管理。
+
+1. 在私有 repo 使用受信任的 Windows self-hosted runner，加入 `casemgr-sheets` 標籤。runner 執行帳號需要能讀取 Streamlit 使用的 SQLite 與設定目錄。限制 runner 僅供受信任的工作使用，並限制 `google-sheets` environment 只能從預設分支部署。
+2. 啟用 Google Sheets API 和 IAM Service Account Credentials API。設定 [GitHub OIDC 與 Google Workload Identity Federation](https://github.com/google-github-actions/auth)，限制信任來源為本 repo 與預設分支，並允許該身分模擬專用服務帳號。`google-sheets` environment 會寫入 OIDC subject，預設分支條件可檢查獨立的 `ref` claim。
+3. 建立試算表及「主管週報」分頁，將該試算表分享給服務帳號，授予編輯者權限。每家公司各用一份試算表。請將該分頁的 A、B 欄保留給同步程式。
+4. 在 GitHub 的 `google-sheets` environment 設定下列變數。
+
+| 變數 | 值 |
+|---|---|
+| `CASEMGR_DB` | runner 上現有 SQLite 檔案的絕對路徑 |
+| `CASEMGR_CONFIG` | runner 上 Streamlit 使用的設定目錄絕對路徑 |
+| `SHEETS_TENANT_CODE` | 目標公司代碼，須與試算表對應 |
+| `SHEETS_SPREADSHEET_ID` | 試算表網址中 `/d/` 和下一個斜線之間的 ID |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | Google Cloud 中含專案編號的 provider 完整資源名稱 |
+| `GCP_SERVICE_ACCOUNT` | 已取得試算表編輯權限的服務帳號 email |
+
+同步 workflow 合併至預設分支後，在 GitHub Actions 選 **Sync weekly report to Google Sheets**，輸入含首尾的起訖日，先勾選 `dry_run` 驗證來源。成功後取消勾選再執行，並用 Streamlit 的同公司、同區間對帳。重跑會覆寫同一份週報摘要。同步只讀取既有資料庫，若目標公司沒有案件，會中止以便確認資料來源。
+
+本機也可先設定 `CASEMGR_DB`、`CASEMGR_CONFIG`、`SHEETS_TENANT_CODE` 三個環境變數，再執行：
+
+```bash
+npm run sheets:sync -- --start 2026-10-08 --end 2026-10-14 --dry-run
+```
 
 **用題目素材回放 10/14**：在左側選試用公司，到「歷史匯入」上傳 `案件追蹤表_0915-1013.xlsx`（欄名已對照好，三家同一張表會依「試用客戶」欄分開），再到「素材匯入」上傳 `訪談素材_0915-1013.zip`（只會匯入該公司資料夾）。三家各做一次。
 
