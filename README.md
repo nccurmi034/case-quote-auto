@@ -173,7 +173,7 @@ python scripts/accounts.py approve <帳號>
 python scripts/accounts.py remove <帳號>     # 拒絕申請或停用帳號
 ```
 
-也可以在畫面上操作：設定管理者密碼雜湊後，首頁「千早數位集團」的「管理者登入」可開通、拒絕與停用；下載完整備份（含三家資料）、上傳產業設定檔與試用客戶設定，則在「設定管理」頁驗證管理者密碼後操作。
+設定管理者密碼雜湊後，直接開啟 http://127.0.0.1:8501/admin，可開通、拒絕或停用帳號。員工從 http://127.0.0.1:8501 登入或申請帳號。若已部署，請在部署網址末尾加上 `/admin` 進入管理後台。下載完整備份、上傳產業設定檔與試用客戶設定，請到工作區的「設定管理」驗證管理者密碼後操作。
 
 ```bash
 python scripts/accounts.py hash              # 產生雜湊，設為環境變數 CASEMGR_ADMIN_PASSWORD_HASH
