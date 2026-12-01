@@ -1,0 +1,17 @@
+{
+  "_說明": "範例設定：欄位待以 D10 原生設定取代。費率由試算說明 v1.0 裝潢算例 B 反推（管理費 10%、目標毛利 25%、底價毛利 15%）。1 坪 = 3.3058 m²。",
+  "code": "renovation",
+  "name": "裝潢",
+  "followup_workdays": 3,
+  "quote_valid_days": 14,
+  "quote_remind_days": 3,
+  "pricing": {"mgmt_fee_rate": "0.10", "target_margin": "0.25", "min_margin": "0.15"},
+  "fields": [
+    {"code": "site_type", "label": "案場類型", "type": "enum", "required": true,
+     "options": ["住宅", "辦公室", "店面", "展示間", "診所"]},
+    {"code": "area_ping", "label": "面積（坪）", "type": "number", "required": true},
+    {"code": "material_grade", "label": "材料等級", "type": "enum", "required": true, "options": ["高", "中", "低"]},
+    {"code": "completion_date", "label": "完工日", "type": "date", "required": true},
+    {"code": "demolition", "label": "含拆除", "type": "bool", "required": false}
+  ]
+}

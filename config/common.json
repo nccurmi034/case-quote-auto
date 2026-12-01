@@ -1,0 +1,15 @@
+{
+  "_說明": "三產業共用設定。首期試辦門檻與假日依企劃書 R05/R06 與核准規則。",
+  "tax_rate": "0.05",
+  "holidays": ["2026-09-25", "2026-09-28", "2026-10-09", "2026-10-26"],
+  "approval": {
+    "gm_margin_below": "0.15",
+    "gm_total_incl_tax_at_least": "2000000"
+  },
+  "lead_fields": [
+    {"code": "contact", "label": "聯絡窗口", "type": "text", "required": true},
+    {"code": "contact_email", "label": "登記信箱", "type": "email", "required": false},
+    {"code": "start_date", "label": "預計啟動日", "type": "date", "required": true},
+    {"code": "budget", "label": "預算（未稅）", "type": "number", "required": true}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "_說明": "範例設定：欄位待以 D08 原生設定取代。客服委外尚無正式算例，費率為暫定值，首週須以設定建立對帳測試。",
+  "code": "call_center",
+  "name": "客服委外",
+  "followup_workdays": 3,
+  "quote_valid_days": 30,
+  "quote_remind_days": 5,
+  "pricing": {"mgmt_fee_rate": "0.10", "target_margin": "0.25", "min_margin": "0.15"},
+  "fields": [
+    {"code": "calls_per_hour", "label": "每小時進線量", "type": "number", "required": true},
+    {"code": "service_hours", "label": "服務時段", "type": "text", "required": true},
+    {"code": "include_outbound", "label": "含外撥", "type": "bool", "required": true},
+    {"code": "contract_months", "label": "合約月數", "type": "number", "required": true},
+    {"code": "report_required", "label": "需要報表", "type": "bool", "required": false}
+  ]
+}
