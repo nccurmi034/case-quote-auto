@@ -1,118 +1,143 @@
-"""產業設定 XLSX 匯入／匯出。匯入時完整檢查並跑已知算例回歸，通過才寫入；舊版自動保存到 history/。"""
+"""讀取題目提供的「產業設定_<產業>.xlsx」原生格式（試算說明 §2、§4）。
+
+分頁：說明、需求欄位、試算參數、衍生計算、計價項目、範圍項目、提醒設定。
+系統直接讀這份檔案，不把欄位、參數或公式寫死在程式裡（逐字稿 [00:16][02:43]）。
+換產業時把新的產業設定檔放進 config/industries/，或在「設定管理」上傳即可。
+"""
 from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font
+from openpyxl import load_workbook
 
 from .config import CONFIG_DIR, Industry, industry_from_dict
 
-BASIC_KEYS = [("code", "產業代碼（小寫英文）"), ("name", "產業名稱"), ("followup_workdays", "追問工作天數"),
-              ("quote_valid_days", "報價效期天數"), ("quote_remind_days", "效期提前提醒天數"),
-              ("mgmt_fee_rate", "管理費率"), ("target_margin", "目標毛利率"), ("min_margin", "最低毛利率（底價）"),
-              ("_說明", "說明")]
-SHEETS = {"欄位": ["code", "label", "type", "required", "options", "options_pending", "source"], "參數": ["code", "value"],
-          "衍生值": ["code", "label", "formula"], "計價項目": ["code", "label", "formula"],
-          "回歸算例": ["name", "inputs", "expected"], "待提供": ["項目", "影響"]}
+TYPE_MAP = {"文字": "text", "數字": "number", "日期": "date", "是否": "bool", "選項": "enum"}
+RATE_PARAMS = {"mgmt_rate": "mgmt_fee_rate", "target_margin": "target_margin", "min_margin": "min_margin"}
+REMINDERS = ("followup_workdays", "quote_valid_days", "quote_remind_days")
+_DEFAULT_RE = re.compile(r"未提及填\s*([0-9]+(?:\.[0-9]+)?)")
 
 
-def export_industry(ind: Industry) -> bytes:
-    d = ind.raw
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "基本設定"
-    ws.append(["key", "說明", "value"])
-    for k, label in BASIC_KEYS:
-        v = d["pricing"].get(k) if k in ("mgmt_fee_rate", "target_margin", "min_margin") else d.get(k, "")
-        ws.append([k, label, "" if v is None else v])
-    rows = {
-        "欄位": [[f["code"], f["label"], f["type"], "是" if f.get("required") else "否", "、".join(f.get("options", [])),
-                  "是" if f.get("options_pending") else "否", f.get("source", "")] for f in d["fields"]],
-        "參數": [[k, v] for k, v in (d.get("params") or {}).items()],
-        "衍生值": [[x["code"], x["label"], x["formula"]] for x in d.get("derived", [])],
-        "計價項目": [[x["code"], x["label"], x["formula"]] for x in d.get("pricing_items", [])],
-        "回歸算例": [[x.get("name", ""), json.dumps(x.get("inputs", {}), ensure_ascii=False),
-                      json.dumps(x.get("expected", {}), ensure_ascii=False)] for x in d.get("regression", [])],
-        "待提供": [[x.get("項目", ""), x.get("影響", "")] if isinstance(x, dict) else [str(x), ""]
-                   for x in d.get("pending", [])],
-    }
-    for name, header in SHEETS.items():
-        s = wb.create_sheet(name)
-        s.append(header)
-        for r in rows[name]:
-            s.append(r)
-    for s in wb.worksheets:
-        for c in s[1]:
-            c.font = Font(bold=True)
-        for col in s.columns:
-            s.column_dimensions[col[0].column_letter].width = 24 if col[0].column_letter != "C" else 60
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
+def _s(v: Any) -> str:
+    return "" if v is None else str(v).strip()
 
 
-def _rows(ws) -> list[dict]:
-    it = ws.iter_rows(values_only=True)
-    header = [str(h).strip() if h is not None else "" for h in next(it, [])]
-    out = []
-    for r in it:
-        if r is None or all(v in (None, "") for v in r):
+def _table(wb, sheet: str, first_header: str) -> list[dict]:
+    """找到第一欄等於 first_header 的列當表頭，回傳其下各列。"""
+    if sheet not in wb.sheetnames:
+        raise ValueError(f"產業設定缺少分頁「{sheet}」")
+    rows = list(wb[sheet].iter_rows(values_only=True))
+    for i, r in enumerate(rows):
+        if r and _s(r[0]) == first_header:
+            header = [_s(h) for h in r]
+            out = []
+            for rr in rows[i + 1:]:
+                if rr is None or all(v in (None, "") for v in rr):
+                    continue
+                out.append({h: rr[j] if j < len(rr) else None for j, h in enumerate(header) if h})
+            return out
+    raise ValueError(f"分頁「{sheet}」找不到表頭「{first_header}」")
+
+
+def _industry_name(wb, fallback: str) -> str:
+    if "說明" in wb.sheetnames:
+        for r in wb["說明"].iter_rows(values_only=True):
+            m = re.match(r"^產業設定\s*[｜|]\s*(.+)$", _s(r[0] if r else ""))
+            if m:
+                return m.group(1).strip()
+    return fallback
+
+
+def parse_industry_xlsx(content: bytes, filename: str = "") -> dict:
+    """把原生產業設定 XLSX 轉成 industry_from_dict 可檢查的內容。"""
+    wb = load_workbook(io.BytesIO(content), data_only=False)
+    fallback = re.sub(r"^產業設定_|\.xlsx$", "", Path(filename).name) if filename else "未命名產業"
+    name = _industry_name(wb, fallback)
+
+    fields = []
+    for r in _table(wb, "需求欄位", "欄位代碼"):
+        code = _s(r.get("欄位代碼"))
+        if not code:
             continue
-        out.append({h: v for h, v in zip(header, r) if h})
-    return out
+        raw_type = _s(r.get("型別"))
+        if raw_type not in TYPE_MAP:
+            raise ValueError(f"欄位 {code} 的型別「{raw_type}」不認得（可用：{'、'.join(TYPE_MAP)}）")
+        ftype = TYPE_MAP[raw_type]
+        options = [o.strip() for o in re.split(r"[／/]", _s(r.get("選項"))) if o.strip()] if ftype == "enum" else []
+        note = _s(r.get("說明"))
+        m = _DEFAULT_RE.search(note)
+        fields.append({
+            "code": code, "label": _s(r.get("欄位名稱")) or code, "type": ftype,
+            "required": _s(r.get("必填")) == "是", "options": options,
+            "unit": _s(r.get("單位")), "dimension": _s(r.get("共通維度")),
+            "lead_role": _s(r.get("線索三要素")), "note": note,
+            "default": m.group(1) if m else None,
+            "source": f"{Path(filename).name or '產業設定'}／需求欄位",
+        })
 
+    pricing, params = {}, {}
+    for r in _table(wb, "試算參數", "參數代碼"):
+        code = _s(r.get("參數代碼"))
+        if not code:
+            continue
+        if code in RATE_PARAMS:
+            pricing[RATE_PARAMS[code]] = _s(r.get("數值"))
+        else:
+            params[code] = _s(r.get("數值"))
+    for k in RATE_PARAMS.values():
+        pricing.setdefault(k, None)
+    pricing["source"] = f"{Path(filename).name or '產業設定'}／試算參數"
 
-def import_industry(content: bytes) -> dict:
-    """讀 XLSX 轉成設定 dict（尚未檢查）。"""
-    wb = load_workbook(io.BytesIO(content), data_only=True)
-    missing = [n for n in ["基本設定", *SHEETS] if n not in wb.sheetnames and n != "待提供"]
+    derived = [{"code": _s(r.get("代碼")), "label": _s(r.get("名稱")), "formula": _s(r.get("公式"))}
+               for r in _table(wb, "衍生計算", "代碼") if _s(r.get("代碼"))]
+    items = []
+    for r in _table(wb, "計價項目", "項目代碼"):
+        if not _s(r.get("項目代碼")):
+            continue
+        formula_key = next((k for k in r if k.startswith("金額公式")), None)
+        items.append({"code": _s(r.get("項目代碼")), "label": _s(r.get("項目名稱")),
+                      "category": _s(r.get("類別")), "formula": _s(r.get(formula_key)) if formula_key else ""})
+    scope = [{"label": _s(r.get("項目")), "condition": _s(r.get("條件")) or "1",
+              "if_true": _s(r.get("條件成立時")), "if_false": _s(r.get("條件不成立時"))}
+             for r in _table(wb, "範圍項目", "項目") if _s(r.get("項目"))]
+    reminders = {_s(r.get("代碼")): r.get("數值") for r in _table(wb, "提醒設定", "代碼")}
+    missing = [k for k in REMINDERS if reminders.get(k) in (None, "")]
     if missing:
-        raise ValueError("XLSX 缺少工作表：" + "、".join(missing))
-    basic = {str(r["key"]).strip(): r.get("value") for r in _rows(wb["基本設定"]) if r.get("key")}
-    d = {k: basic.get(k) for k in ("code", "name", "followup_workdays", "quote_valid_days", "quote_remind_days")}
-    d["_說明"] = basic.get("_說明") or ""
-    d["pricing"] = {k: (None if basic.get(k) in (None, "") else str(basic.get(k)))
-                    for k in ("mgmt_fee_rate", "target_margin", "min_margin")}
-    d["fields"] = []
-    for r in _rows(wb["欄位"]):
-        f = {"code": str(r["code"]).strip(), "label": str(r["label"]).strip(), "type": str(r["type"]).strip(),
-             "required": str(r.get("required") or "").strip() in ("是", "Y", "y", "TRUE", "True", "1")}
-        if r.get("options"):
-            f["options"] = [o.strip() for o in str(r["options"]).replace(",", "、").split("、") if o.strip()]
-        if str(r.get("options_pending") or "").strip() in ("是", "Y", "y", "TRUE", "True", "1"):
-            f["options_pending"] = True
-        if r.get("source"):
-            f["source"] = str(r["source"])
-        d["fields"].append(f)
-    d["params"] = {str(r["code"]).strip(): str(r["value"]) for r in _rows(wb["參數"])}
-    d["derived"] = [{"code": str(r["code"]).strip(), "label": str(r["label"]), "formula": str(r["formula"])}
-                    for r in _rows(wb["衍生值"])]
-    d["pricing_items"] = [{"code": str(r["code"]).strip(), "label": str(r["label"]), "formula": str(r["formula"])}
-                          for r in _rows(wb["計價項目"])]
-    d["regression"] = []
-    for r in _rows(wb["回歸算例"]):
-        try:
-            d["regression"].append({"name": r.get("name") or "", "inputs": json.loads(r.get("inputs") or "{}"),
-                                    "expected": json.loads(r.get("expected") or "{}")})
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"回歸算例 {r.get('name')} 的 JSON 格式錯誤") from exc
-    d["pending"] = [{"項目": str(r["項目"]), "影響": str(r.get("影響") or "")}
-                    for r in (_rows(wb["待提供"]) if "待提供" in wb.sheetnames else []) if r.get("項目")]
-    return d
+        raise ValueError("提醒設定缺少：" + "、".join(missing))
+
+    return {"code": name, "name": name, "source_file": Path(filename).name, "fields": fields, "pricing": pricing,
+            "params": params, "derived": derived, "pricing_items": items, "scope_items": scope,
+            **{k: int(reminders[k]) for k in REMINDERS}}
 
 
-def validate_and_save(d: dict, config_dir: Path = CONFIG_DIR) -> tuple[Industry, Path]:
-    """檢查通過才寫入 config/industries/<code>.json；舊檔先備份到 history/。"""
-    ind = industry_from_dict(d, "匯入的設定")
-    target = config_dir / "industries" / f"{ind.code}.json"
+def load_regression(config_dir: Path = CONFIG_DIR) -> dict:
+    p = config_dir / "regression.json"
+    return json.loads(p.read_text(encoding="utf-8")).get("industries", {}) if p.exists() else {}
+
+
+def load_industry_xlsx(path: Path, config_dir: Path = CONFIG_DIR) -> Industry:
+    d = parse_industry_xlsx(path.read_bytes(), path.name)
+    d["regression"] = load_regression(config_dir).get(d["name"], [])
+    return industry_from_dict(d, path.name)
+
+
+def validate_and_save(content: bytes, filename: str, config_dir: Path = CONFIG_DIR) -> tuple[Industry, Path]:
+    """檢查通過（代碼、前序依賴、型別、率值、已知算例）才寫入 config/industries/；舊檔先備份到 history/。"""
+    if not filename.lower().endswith(".xlsx"):
+        raise ValueError("請上傳 .xlsx 產業設定檔")
+    d = parse_industry_xlsx(content, filename)
+    d["regression"] = load_regression(config_dir).get(d["name"], [])
+    ind = industry_from_dict(d, filename)
+    folder = config_dir / "industries"
+    target = folder / Path(filename).name
     if target.exists():
-        hist = config_dir / "industries" / "history"
+        hist = folder / "history"
         hist.mkdir(exist_ok=True)
-        (hist / f"{ind.code}-{datetime.now():%Y%m%d-%H%M%S}.json").write_text(
-            target.read_text(encoding="utf-8"), encoding="utf-8")
-    target.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+        (hist / f"{target.stem}-{datetime.now():%Y%m%d-%H%M%S}.xlsx").write_bytes(target.read_bytes())
+    target.write_bytes(content)
     return ind, target

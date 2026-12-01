@@ -9,14 +9,14 @@ import streamlit as st
 
 from casemgr import cases as C
 from casemgr.auth import authenticate
-from casemgr.config import load_config, pending_items
+from casemgr.config import CONFIG_DIR, load_config, pending_items
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
 from casemgr.backup import make_backup
-from casemgr.costing import case_items
+from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
-from casemgr.ingest import assign_source, ingest_file, unassigned_sources
-from casemgr.xlsx_config import export_industry, import_industry, validate_and_save
+from casemgr.ingest import assign_source, ingest_file, ingest_zip, unassigned_sources
+from casemgr.xlsx_config import validate_and_save
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import MailSettings
 from casemgr.quotes import approve_quote, pending_role, save_quote_version, sendable_problems
@@ -38,7 +38,9 @@ conn = get_conn()
 MAIL = MailSettings.from_env()
 
 # ---------- 側邊欄：身分與試用公司 ----------
-tenants = [dict(r) for r in conn.execute("SELECT * FROM tenants ORDER BY id")]
+_codes = [t["code"] for t in CFG.tenants]
+tenants = sorted([dict(r) for r in conn.execute("SELECT * FROM tenants") if r["code"] in _codes],
+                 key=lambda r: _codes.index(r["code"]))
 tenant = st.sidebar.selectbox("試用公司", tenants, format_func=lambda r: f"{r['name']}（{CFG.industries[r['industry']].name}）")
 TID = tenant["id"]
 staff = [dict(r) for r in conn.execute("SELECT name, role FROM staff WHERE tenant_id=? AND active=1", (TID,))]
@@ -62,16 +64,13 @@ elif staff:
             else:
                 st.error("登入失敗（人員或 PIN 不正確，或尚未設定 PIN）")
 else:
-    st.sidebar.warning("此公司的人員名單待提供，暫時無法登入與核准報價。請在 config/tenants.json 填入。")
+    st.sidebar.warning("此公司沒有人員名單，暫時無法登入與核准報價。請在 config/試用客戶設定.xlsx 的「人員」分頁填入。")
 me = user
 ACTOR = user["name"] if user else "未登入使用者"
 PENDING = pending_items(CFG)
-if not load_mapping()["columns"].get("company"):
-    PENDING.append({"範圍": "三家共通", "項目": "D07 歷史追蹤表檔案、各欄位名稱與「核准」欄的填寫方式",
-                    "影響": "無法匯入歷史資料，週報不含歷史寄送與歷史異常"})
 if PENDING:
-    st.sidebar.info(f"有 {len(PENDING)} 項設定待企業提供，詳見「設定管理」。")
-today = st.sidebar.date_input("基準日（可回放歷史日期）", value=date.today())
+    st.sidebar.info(f"有 {len(PENDING)} 項待提供事項，詳見「設定管理」。")
+today = st.sidebar.date_input("基準日（題目的「今天」，可回放歷史日期）", value=CFG.common.base_date or date.today())
 page = st.sidebar.radio("功能", ["案件總覽", "素材匯入", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
                                  "待辦與期限", "主管週報", "歷史匯入", "設定管理", "異動紀錄"])
 st.sidebar.caption(f"寄信模式：{MAIL.mode}" + {"dryrun": "（不實際寄出，存成 .eml）",
@@ -94,8 +93,9 @@ if page == "案件總覽":
     data = []
     for r in rows:
         miss = C.missing_items(conn, CFG, TID, r["id"])
+        status, _ = C.lead_status(conn, CFG, TID, r["id"])
         data.append({"案號": r["case_no"], "客戶": r["company_name"], "登記信箱": r["contact_email"] or "（無）",
-                     "負責業務": r["owner"] or "", "階段": r["stage"],
+                     "負責業務": r["owner"] or "", "階段": r["stage"], "資料完整度": status,
                      "待補": sum(m["status"] == "待補" for m in miss),
                      "待確認": sum(m["status"] == "待確認" for m in miss),
                      "人工核對": r["review_note"] or ("" if not r["needs_review"] else "待核對")})
@@ -270,6 +270,12 @@ elif page == "報價試算":
             st.session_state[seed_key] = pd.DataFrame([{"代碼": c, "項目": l, "金額": int(a)} for c, l, a in auto])
             st.session_state[seed_key + "_derived"] = {k: str(v) for k, v in derived.items()}
             st.session_state[seed_key + "_v"] = st.session_state.get(seed_key + "_v", 0) + 1
+            st.session_state[seed_key + "_notes"] = item_descriptions(
+                ind, confirmed_values(conn, CFG, TID, case["id"]), derived)
+            inc0, exc0, und0 = case_scope(conn, CFG, TID, case["id"])
+            st.session_state[seed_key + "_undecided"] = und0
+            st.session_state[f"inc_{case['id']}"] = "\n".join(inc0)
+            st.session_state[f"exc_{case['id']}"] = "\n".join(exc0)
         except PricingError as e:
             st.warning(f"無法自動帶入：{e}。請先在「需求確認與補件」確認相關欄位，或手動輸入。")
     if st.session_state.get(seed_key + "_derived"):
@@ -294,13 +300,17 @@ elif page == "報價試算":
             label, diff = budget_position(budget, q)
             (st.error if label == "預算低於底價" else st.info)(f"{label}：差額 {diff:,} 元")
         c3, c4 = st.columns(2)
-        inc = c3.text_area("報價包含（每行一項，會寫入客戶報價單）")
-        exc = c4.text_area("報價不包含（每行一項，例如：燈光、音響）")
+        if st.session_state.get(seed_key + "_undecided"):
+            st.warning("以下範圍項目的條件用到尚未確認的欄位，無法判斷包含與否，請確認需求或手動列入："
+                       + "、".join(st.session_state[seed_key + "_undecided"]))
+        inc = c3.text_area("範圍包含（依設定檔「範圍項目」帶入，可加上本案需求單特別講的項目）", key=f"inc_{case['id']}")
+        exc = c4.text_area("範圍不包含（依設定檔「範圍項目」帶入，可加上本案特別講的項目）", key=f"exc_{case['id']}")
         if st.button("建立報價版本"):
             try:
                 save_quote_version(conn, CFG, TID, case["id"], q, today, ACTOR,
                                    [x.strip() for x in inc.splitlines() if x.strip()],
-                                   [x.strip() for x in exc.splitlines() if x.strip()])
+                                   [x.strip() for x in exc.splitlines() if x.strip()],
+                                   st.session_state.get(seed_key + "_notes"))
                 st.success("已建立，狀態：待送核。請到「核准與寄送」送主管核准。")
             except C.CaseError as e:
                 st.error(str(e))
@@ -375,12 +385,20 @@ elif page == "核准與寄送":
 elif page == "素材匯入":
     st.header("素材匯入（EML 來信、逐字稿、業務筆記）")
     st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；依寄件人信箱對到既有案件，對不到的放在下方待歸案。")
+    st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
+               "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
     c1, c2 = st.columns(2)
-    text_kind = c1.selectbox("文字檔（.txt）的來源類型", ["業務筆記", "錄音逐字稿"])
-    text_date = c2.date_input("文字檔的發言日期", value=today)
-    files = st.file_uploader("選擇檔案（可多選）", type=["eml", "txt"], accept_multiple_files=True)
+    kind_opt = c1.selectbox("文字檔來源類型", ["自動判斷", "業務筆記", "錄音逐字稿"])
+    date_opt = c2.date_input("檔名沒有日期時使用的發言日期", value=None)
+    files = st.file_uploader("選擇檔案（可多選）", type=["eml", "txt", "zip"], accept_multiple_files=True)
     if files and st.button(f"匯入 {len(files)} 個檔案"):
-        results = [ingest_file(conn, CFG, TID, f.name, f.getvalue(), ACTOR, text_kind, text_date) for f in files]
+        results = []
+        for f in files:
+            if f.name.lower().endswith(".zip"):
+                results += ingest_zip(conn, CFG, TID, f.getvalue(), ACTOR, base_date=today)
+            else:
+                results.append(ingest_file(conn, CFG, TID, f.name, f.getvalue(), ACTOR,
+                                           None if kind_opt == "自動判斷" else kind_opt, date_opt, base_date=today))
         st.dataframe(pd.DataFrame(results), hide_index=True, use_container_width=True)
     pending = unassigned_sources(conn, TID)
     st.subheader(f"待歸案來源（{len(pending)}）")
@@ -408,15 +426,15 @@ elif page == "素材匯入":
 
 # ---------- 歷史匯入 ----------
 elif page == "歷史匯入":
-    st.header("D07 歷史追蹤表匯入")
+    st.header("案件追蹤表（歷史資料）匯入")
     st.caption("歷史紀錄保留原狀：已寄但未送核會標為歷史異常並列入修正待辦；只有寄送日時，報價日標示「以寄送日代入」；"
                "同案件同報價單號只計一次，重複匯入不會重複計算。")
     mapping = load_mapping()
-    up = st.file_uploader("上傳 D07（.xlsx）", type=["xlsx"])
+    up = st.file_uploader("上傳案件追蹤表（.xlsx）", type=["xlsx"])
     if up is not None:
         try:
             sheet, header, rows = read_sheet(up.getvalue(), mapping.get("sheet"))
-            st.write(f"工作表「{sheet}」，{len(rows)} 列。請把每個系統欄位對照到 D07 的欄名（沒有就留空）：")
+            st.write(f"工作表「{sheet}」，{len(rows)} 列。請確認每個系統欄位對照到追蹤表的欄名（沒有就留空）：")
             cols = {}
             grid = st.columns(3)
             for i, (k, label) in enumerate(HIST_FIELDS.items()):
@@ -429,7 +447,8 @@ elif page == "歷史匯入":
             if c1.button("儲存欄位對照"):
                 save_mapping(new_map); st.success("已儲存到 config/history_mapping.json")
             if c2.button("匯入"):
-                stats = import_history(conn, TID, up.getvalue(), new_map, up.name, ACTOR)
+                stats = import_history(conn, TID, up.getvalue(), new_map, up.name, ACTOR,
+                                       (CFG.common.gm_margin_below, CFG.common.gm_total_incl_tax_at_least))
                 st.success(f"讀取 {stats['rows']} 列：新建案件 {stats['cases_created']}、歷史報價 {stats['quotes']}"
                            f"（重複 {stats['duplicates']}）、歷史異常 {stats['anomalies']}、追問 {stats['followups']}")
                 for err in stats["errors"]:
@@ -455,23 +474,31 @@ elif page == "歷史匯入":
 
 # ---------- 設定管理 ----------
 elif page == "設定管理":
-    st.header("產業設定管理（XLSX）")
-    st.caption("下載目前設定 → 在 Excel 修改欄位、參數、公式與算例 → 上傳。系統會檢查代碼、型別、率值、公式白名單與前後順序，"
-               "並重跑已知算例，全部通過才生效；舊版自動備份到 config/industries/history/。")
+    st.header("產業設定管理")
+    st.caption("系統直接讀題目格式的「產業設定_<產業>.xlsx」（需求欄位、試算參數、衍生計算、計價項目、範圍項目、提醒設定）。"
+               "上傳新的或修改後的設定檔時，會檢查代碼、型別、率值、公式白名單與前後順序，並重跑試算說明的已知算例，"
+               "全部通過才生效；舊版自動備份到 config/industries/history/。換產業只換設定檔，不改程式。")
     db_path = os.environ.get("CASEMGR_DB", "data/casemgr.db")
     if os.path.exists(db_path):
         st.download_button("下載完整備份（資料庫＋設定）", make_backup(db_path),
                            f"backup-{date.today():%Y%m%d}.zip", "application/zip")
         st.caption("還原請關閉系統後執行：python scripts/backup.py restore <備份檔.zip>")
-    st.subheader("待企業提供的設定")
-    st.caption("以下是企劃書沒有提供的資料。系統不會自行填值，補齊前相關功能會被阻擋或只做最低限度檢查。")
+    st.subheader("待提供事項")
+    st.caption("以下是題目素材裡查不到的資料。系統不會自行填值。")
     st.dataframe(pd.DataFrame(PENDING), hide_index=True, use_container_width=True)
     ind = CFG.industries[tenant["industry"]]
-    st.download_button(f"下載「{ind.name}」設定 XLSX", export_industry(ind), f"{ind.code}-config.xlsx")
-    st.subheader("欄位與企劃書依據")
-    st.table(pd.DataFrame([{"代碼": f.code, "名稱": f.label, "型別": f.type, "必填": "是" if f.required else "否",
-                            "選項": "、".join(f.options) + ("（待補齊）" if f.options_pending else ""), "依據": f.source}
-                           for f in ind.fields]))
+    src = Path(os.environ.get("CASEMGR_CONFIG") or "config") / "industries" / ind.source_file
+    if ind.source_file and src.exists():
+        st.download_button(f"下載目前的「{ind.source_file}」", src.read_bytes(), ind.source_file)
+    st.subheader(f"{ind.name} 需求欄位（{ind.source_file or '設定檔'}）")
+    st.table(pd.DataFrame([{"代碼": f.code, "名稱": f.label, "型別": f.type, "單位": f.unit,
+                            "必填": "是" if f.required else "否", "線索三要素": f.lead_role,
+                            "選項": "、".join(f.options), "說明": f.note} for f in ind.fields]))
+    st.write(f"追問 {ind.followup_workdays} 個工作天；報價有效 {ind.quote_valid_days} 天，到期前 {ind.quote_remind_days} 天提醒。")
+    if ind.scope_items:
+        st.subheader("範圍項目")
+        st.table(pd.DataFrame([{"項目": x["label"], "條件": x["condition"], "條件成立時": x["if_true"],
+                                "條件不成立時": x["if_false"]} for x in ind.scope_items]))
     st.subheader("計價公式")
     formulas = ([{"類別": "衍生值", "代碼": c, "名稱": l, "公式": f} for c, l, f in ind.derived] +
                 [{"類別": "計價項目", "代碼": c, "名稱": l, "公式": f} for c, l, f in ind.pricing_items])
@@ -480,12 +507,12 @@ elif page == "設定管理":
         st.write("參數：" + "、".join(f"{k}={v}" for k, v in ind.params.items()))
     else:
         st.info("尚未設定計價公式（待企業提供）。報價試算需手動輸入計價項目金額。")
-    up = st.file_uploader("上傳修改後的設定 XLSX", type=["xlsx"])
+    up = st.file_uploader("上傳產業設定檔（產業設定_<產業>.xlsx）", type=["xlsx"])
     if up is not None:
         try:
-            d = import_industry(up.getvalue())
-            if st.button(f"檢查並套用「{d.get('name')}」設定"):
-                new, path = validate_and_save(d)
+            if st.button(f"檢查並套用「{up.name}」"):
+                cfg_dir = Path(os.environ["CASEMGR_CONFIG"]) if os.environ.get("CASEMGR_CONFIG") else CONFIG_DIR
+                new, path = validate_and_save(up.getvalue(), up.name, cfg_dir)
                 C.log_event(conn, TID, None, "更新產業設定", ACTOR, industry=new.code, file=up.name)
                 conn.commit()
                 st.success(f"設定檢查與算例回歸通過，已儲存到 {path}。重新整理頁面後生效。")

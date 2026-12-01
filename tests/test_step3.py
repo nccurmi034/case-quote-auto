@@ -15,7 +15,7 @@ from casemgr.formula import FormulaError, evaluate, names
 from casemgr.ingest import assign_source, ingest_file, unassigned_sources
 from casemgr.pricing import PricingError, calculate_quote
 from casemgr.quotes import save_quote_version
-from casemgr.xlsx_config import export_industry, import_industry, validate_and_save
+from casemgr.xlsx_config import parse_industry_xlsx, validate_and_save
 
 CFG = load_config(FIX)
 
@@ -117,27 +117,40 @@ def test_renovation_rush_and_clinic():
     assert got["demolition_work"] == 0
 
 
-# ---------- XLSX ----------
+# ---------- 原生產業設定 XLSX（題目格式） ----------
 
-def test_xlsx_roundtrip(tmp_path):
-    shutil.copytree(FIX, tmp_path / "config")
-    ind = CFG.industries["renovation"]
-    d = import_industry(export_industry(ind))
-    assert d["pricing_items"] == ind.raw["pricing_items"] and d["params"] == ind.raw["params"]
-    new, path = validate_and_save(d, tmp_path / "config")
-    assert new.code == "renovation" and path.exists()
-    assert list((tmp_path / "config" / "industries" / "history").glob("renovation-*.json"))
-    assert "renovation" in load_config(tmp_path / "config").industries
+SHIPPED = Path(__file__).resolve().parent.parent / "config"
 
 
-def test_xlsx_bad_import_not_saved(tmp_path):
-    shutil.copytree(FIX, tmp_path / "config")
-    d = import_industry(export_industry(CFG.industries["event"]))
-    d["params"]["stage_fee"] = "99999"
-    before = (tmp_path / "config" / "industries" / "event.json").read_text(encoding="utf-8")
-    with pytest.raises(ValueError):
-        validate_and_save(d, tmp_path / "config")
-    assert (tmp_path / "config" / "industries" / "event.json").read_text(encoding="utf-8") == before
+def _copy_shipped(tmp_path):
+    shutil.copytree(SHIPPED, tmp_path / "config")
+    return tmp_path / "config"
+
+
+def test_native_xlsx_reupload_backs_up(tmp_path):
+    cfg_dir = _copy_shipped(tmp_path)
+    content = (cfg_dir / "industries" / "產業設定_裝潢.xlsx").read_bytes()
+    new, path = validate_and_save(content, "產業設定_裝潢.xlsx", cfg_dir)
+    assert new.name == "裝潢" and path.exists()
+    assert list((cfg_dir / "industries" / "history").glob("產業設定_裝潢-*.xlsx"))
+    assert "裝潢" in load_config(cfg_dir).industries
+
+
+def test_native_xlsx_bad_param_not_saved(tmp_path):
+    import io
+    from openpyxl import load_workbook
+    cfg_dir = _copy_shipped(tmp_path)
+    target = cfg_dir / "industries" / "產業設定_活動製作.xlsx"
+    before = target.read_bytes()
+    wb = load_workbook(io.BytesIO(before))
+    ws = wb["試算參數"]
+    for row in ws.iter_rows(min_row=2):
+        if row[0].value == "staff_daily":
+            row[2].value = 9999   # 改單價但算例 A 沒更新 → 回歸不通過
+    buf = io.BytesIO(); wb.save(buf)
+    with pytest.raises(ValueError, match="算例回歸未通過"):
+        validate_and_save(buf.getvalue(), "產業設定_活動製作.xlsx", cfg_dir)
+    assert target.read_bytes() == before
 
 
 # ---------- 第四產業：只換設定檔 ----------
@@ -180,7 +193,7 @@ def test_fourth_industry_by_config_only(tmp_path):
     assert q.suggested_ex_tax == 20250
     qid = save_quote_version(conn, cfg, tid, r.case_id, q, date(2026, 10, 2), "業務D")
     from casemgr.documents import customer_quote_data
-    assert customer_quote_data(conn, cfg, tid, qid)["services"] == ["印製", "製版"]
+    assert [s["label"] for s in customer_quote_data(conn, cfg, tid, qid)["services"]] == ["印製", "製版"]
 
 
 def test_zero_amount_items_not_listed_to_customer(conn):
@@ -196,7 +209,7 @@ def test_zero_amount_items_not_listed_to_customer(conn):
     qid = save_quote_version(conn, CFG, tid, r.case_id,
                              calculate_quote(items, ind.mgmt_fee_rate, ind.target_margin, ind.min_margin),
                              date(2026, 10, 2), "業務B")
-    assert "燈光" not in customer_quote_data(conn, CFG, tid, qid)["services"]
+    assert "燈光" not in [s["label"] for s in customer_quote_data(conn, CFG, tid, qid)["services"]]
 
 
 # ---------- 素材匯入 ----------
@@ -248,5 +261,5 @@ def test_ingest_suspicious_and_text(conn):
     assert conn.execute("SELECT suspicious FROM sources").fetchone()[0] == 1
     r = ingest_file(conn, CFG, tid, "note.txt", "客戶說每小時約 80 通".encode(), "業務A",
                     text_kind="業務筆記", text_date=date(2026, 10, 5))
-    assert r["結果"] == "待歸案"
+    assert r["結果"].startswith("待歸案")
     assert ingest_file(conn, CFG, tid, "x.pdf", b"%PDF", "業務A")["結果"].startswith("不支援")

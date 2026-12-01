@@ -63,9 +63,9 @@ ROWS = [
 
 def test_mapping_pending_blocks_import(conn):
     shipped = load_mapping()
-    assert all(v is None for v in shipped["columns"].values()) and set(shipped["columns"]) == set(FIELDS)
+    assert set(shipped["columns"]) == set(FIELDS) and shipped["columns"]["company"] == "客戶名稱"
     with pytest.raises(C.CaseError, match="待提供"):
-        import_history(conn, T(conn), xlsx(ROWS), shipped, "D07.xlsx", "x")
+        import_history(conn, T(conn), xlsx(ROWS), {"columns": {}}, "D07.xlsx", "x")
 
 
 def test_mapping_unknown_column(conn):
