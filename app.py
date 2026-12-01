@@ -24,9 +24,11 @@ from casemgr.mailer import PREVIEW, MailSettings
 from casemgr.quotes import (approve_quote, approver_role_for, pending_for, pending_role, save_quote_version,
                             sendable_problems)
 from casemgr.report import render_report_html, send_weekly_report, todo_items, weekly_report
+from casemgr.ui import apply_styles, page_heading
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
 st.set_page_config(page_title="業務案件管理", layout="wide")
+apply_styles()
 CFG = load_config(Path(os.environ["CASEMGR_CONFIG"])) if os.environ.get("CASEMGR_CONFIG") else load_config()
 
 
@@ -69,30 +71,70 @@ if tenant is None:
     st.stop()
 TID = tenant["id"]
 ACTOR = me["name"]
-st.sidebar.markdown(f"**{tenant['name']}**（{CFG.industries[tenant['industry']].name}）")
-st.sidebar.success(f"已登入：{me['name']}／{me['role']}")
-if st.sidebar.button("登出"):
-    C.log_event(conn, TID, None, "登出", me["name"]); conn.commit()
-    for k in list(st.session_state):   # 清掉上一位使用者留在畫面上的資料
-        del st.session_state[k]
-    st.rerun()
 n_mine = len(pending_for(conn, TID, me["name"]))
-if n_mine:
-    st.sidebar.info(f"有 {n_mine} 份報價等你簽核，請到「核准與寄送」。")
 PENDING = pending_items(CFG)
-if PENDING:
-    st.sidebar.info(f"有 {len(PENDING)} 項待提供事項，詳見「設定管理」。")
-today = st.sidebar.date_input("基準日（題目的「今天」，可回放歷史日期）", value=CFG.common.base_date or date.today())
-page = st.sidebar.radio("功能", ["案件總覽", "素材匯入", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
-                                 "待辦與期限", "主管週報", "歷史匯入", "設定管理", "異動紀錄"])
-st.sidebar.caption(f"寄信模式：{MAIL.mode}" + {"dryrun": "（不實際寄出，存成 .eml）",
-                                              "test": f"（一律改寄 {MAIL.test_to}）", "live": "（正式寄出）"}.get(MAIL.mode, ""))
+
+WORKSPACE = {
+    "案件與報價": {
+        "案件總覽": ("dashboard", "掌握案件進度、待補資料與需要人工核對的案件。"),
+        "新增來源": ("add_notes", "登錄新詢價，或將來信、逐字稿與業務筆記歸入既有案件。"),
+        "需求確認與補件": ("fact_check", "確認需求依據、處理資料衝突，並向客戶追補缺漏。"),
+        "報價試算": ("calculate", "依已確認的需求試算成本、售價與應送核的報價。"),
+        "核准與寄送": ("outgoing_mail", "處理待簽核的報價版本、寄送正式報價與核對寄送紀錄。"),
+    },
+    "追蹤與報表": {
+        "待辦與期限": ("event_upcoming", "檢查需補件、待核准、即將到期及逾期的工作。"),
+        "主管週報": ("bar_chart", "檢視指定期間的案件與報價摘要，並下載或寄給主管。"),
+    },
+    "資料與設定": {
+        "素材匯入": ("upload_file", "批次匯入來信與訪談素材，並處理待確認的來源。"),
+        "歷史匯入": ("history", "匯入既有案件追蹤表，保留歷史報價及寄送資料。"),
+        "設定管理": ("settings", "查閱產業規則、待提供事項與系統設定。"),
+        "異動紀錄": ("receipt_long", "查閱目前公司的操作紀錄。"),
+    },
+}
+
+
+def open_page(name):
+    st.session_state["workspace_page"] = name
+
+
+page = st.session_state.get("workspace_page", "案件總覽")
+with st.sidebar:
+    st.title("千早數位")
+    st.caption("案件與報價管理")
+    with st.container(border=True):
+        st.markdown(f"**{tenant['name']}**")
+        st.caption(f"{me['name']} · {me['role']}")
+    for section, pages in WORKSPACE.items():
+        st.caption(section)
+        for name, (icon, _) in pages.items():
+            label = f"{name} · {n_mine}" if name == "核准與寄送" and n_mine else name
+            st.button(label, key=f"nav_{name}", icon=f":material/{icon}:", width="stretch",
+                      type="primary" if page == name else "tertiary", on_click=open_page, args=(name,),
+                      help=f"{n_mine} 份報價等候你簽核" if label != name else None)
+    with st.expander("工作環境"):
+        today = st.date_input("工作基準日", value=CFG.common.base_date or date.today(),
+                              help="可切換日期以回看當日的期限與週報。")
+        mail_label = {"dryrun": "僅預覽（保存成 .eml）", "test": f"測試（改寄 {MAIL.test_to}）",
+                      "live": "正式寄送"}.get(MAIL.mode, MAIL.mode)
+        st.caption(f"寄信模式 · {mail_label}")
+    if st.button("登出", icon=":material/logout:", type="tertiary"):
+        C.log_event(conn, TID, None, "登出", me["name"])
+        conn.commit()
+        for key in list(st.session_state):
+            del st.session_state[key]
+        st.rerun()
+
+section = next(group for group, pages in WORKSPACE.items() if page in pages)
+page_heading(page, WORKSPACE[section][page][1], section)
 
 
 def case_picker(key):
     rows = [dict(r) for r in conn.execute("SELECT * FROM cases WHERE tenant_id=? ORDER BY id DESC", (TID,))]
     if not rows:
         st.info("此公司尚無案件，請先到「新增來源」建立。")
+        st.button("登錄一筆新詢價", on_click=open_page, args=("新增來源",), type="primary")
         st.stop()
     return st.selectbox("案件", rows, key=key,
                         format_func=lambda r: f"{r['case_no']}　{r['company_name']}　[{r['stage']}]")
@@ -100,7 +142,6 @@ def case_picker(key):
 
 # ---------- 案件總覽 ----------
 if page == "案件總覽":
-    st.header("案件總覽")
     rows = conn.execute("SELECT * FROM cases WHERE tenant_id=? ORDER BY id DESC", (TID,)).fetchall()
     data = []
     for r in rows:
@@ -111,8 +152,34 @@ if page == "案件總覽":
                      "待補": sum(m["status"] == "待補" for m in miss),
                      "待確認": sum(m["status"] == "待確認" for m in miss),
                      "人工核對": r["review_note"] or ("" if not r["needs_review"] else "待核對")})
-    st.dataframe(pd.DataFrame(data), use_container_width=True, hide_index=True)
     review = [r for r in rows if r["needs_review"]]
+    for column, (label, value) in zip(st.columns(4), [
+        ("案件總數", len(rows)),
+        ("待補資料", sum(row["待補"] > 0 for row in data)),
+        ("待人工核對", len(review)),
+        ("待我簽核", n_mine),
+    ]):
+        column.metric(label, value, border=True)
+    header, action = st.columns([3, 1], vertical_alignment="center")
+    header.subheader("案件清單")
+    action.button("登錄新詢價", icon=":material/add:", type="primary", width="stretch",
+                  on_click=open_page, args=("新增來源",))
+    if data:
+        search, stage_picker = st.columns([2, 1])
+        query = search.text_input("搜尋案件", placeholder="客戶名稱、案號、業務或信箱").strip().casefold()
+        stage = stage_picker.selectbox("案件階段", sorted({row["階段"] for row in data}),
+                                      index=None, placeholder="全部階段")
+        visible = [
+            row for row in data
+            if (stage is None or row["階段"] == stage)
+            and any(query in str(row[field]).casefold() for field in ("案號", "客戶", "負責業務", "登記信箱"))
+        ]
+        if visible:
+            st.dataframe(pd.DataFrame(visible), width="stretch", hide_index=True)
+        else:
+            st.info("沒有符合條件的案件。")
+    else:
+        st.info("目前還沒有案件。登錄第一筆詢價，或從「素材匯入」批次建立。")
     if review:
         st.subheader("待人工核對歸案")
         for r in review:
@@ -129,7 +196,6 @@ if page == "案件總覽":
 
 # ---------- 新增來源 ----------
 elif page == "新增來源":
-    st.header("新增來源（客戶來信／錄音逐字稿／業務筆記）")
     fields = CFG.all_fields(tenant["industry"])
     with st.form("src"):
         c1, c2, c3 = st.columns(3)
@@ -155,7 +221,7 @@ elif page == "新增來源":
                 v = col.text_input(f.label + ("（YYYY-MM-DD）" if f.type == "date" else ""), key=f"f_{f.code}")
             values[f.code] = (f, v)
         approx = st.multiselect("哪些值是約數", [f.label for f in fields])
-        if st.form_submit_button("匯入"):
+        if st.form_submit_button("儲存來源並歸案", type="primary"):
             if not company.strip():
                 st.error("請填客戶公司"); st.stop()
             m = C.find_or_create_case(conn, TID, company, email, said_on, ACTOR)
@@ -185,7 +251,6 @@ elif page == "新增來源":
 
 # ---------- 需求確認與補件 ----------
 elif page == "需求確認與補件":
-    st.header("需求確認與補件")
     case = case_picker("rq")
     views = C.field_views(conn, CFG, TID, case["id"])
     for v in views:
@@ -271,7 +336,7 @@ elif page == "需求確認與補件":
 
 # ---------- 報價試算 ----------
 elif page == "報價試算":
-    st.header("報價試算（內部視圖）")
+    st.caption("內部試算視圖")
     case = case_picker("qt")
     ind = CFG.industries[tenant["industry"]]
     pct = lambda v: "待提供" if v is None else f"{v:.0%}"  # noqa: E731
@@ -338,7 +403,6 @@ elif page == "報價試算":
 
 # ---------- 核准與寄送 ----------
 elif page == "核准與寄送":
-    st.header("核准與寄送")
     st.caption(f"以 {me['name']}／{me['role']} 身分操作。核准只認登入者在人員名單中的在職角色，且不可核准自己建立的報價。")
     mine = {p["id"] for p in pending_for(conn, TID, me["name"])}
     qs = conn.execute("SELECT q.*, c.case_no, c.company_name FROM quotes q JOIN cases c ON c.id=q.case_id"
@@ -403,7 +467,6 @@ elif page == "核准與寄送":
 
 # ---------- 素材匯入 ----------
 elif page == "素材匯入":
-    st.header("素材匯入（EML 來信、逐字稿、業務筆記）")
     st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；依寄件人信箱對到既有案件，對不到的放在下方待歸案。")
     st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
                "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
@@ -461,7 +524,6 @@ elif page == "素材匯入":
 
 # ---------- 歷史匯入 ----------
 elif page == "歷史匯入":
-    st.header("案件追蹤表（歷史資料）匯入")
     st.caption("歷史紀錄保留原狀：已寄但未送核會標為歷史異常並列入修正待辦；只有寄送日時，報價日標示「以寄送日代入」；"
                "同案件同報價單號只計一次，重複匯入不會重複計算。")
     mapping = load_mapping()
@@ -509,7 +571,6 @@ elif page == "歷史匯入":
 
 # ---------- 設定管理 ----------
 elif page == "設定管理":
-    st.header("產業設定管理")
     st.caption("系統直接讀題目格式的「產業設定_<產業>.xlsx」（需求欄位、試算參數、衍生計算、計價項目、範圍項目、提醒設定）。"
                "上傳新的或修改後的設定檔時，會檢查代碼、型別、率值、公式白名單與前後順序，並重跑試算說明的已知算例，"
                "全部通過才生效；舊版自動備份到 config/industries/history/。換產業只換設定檔，不改程式。")
@@ -576,19 +637,34 @@ elif page == "設定管理":
 
 # ---------- 待辦與期限 ----------
 elif page == "待辦與期限":
-    st.header(f"待辦與期限（基準日 {today}）")
     todo = todo_items(conn, CFG, TID, today)
-    st.dataframe(pd.DataFrame(todo), hide_index=True, use_container_width=True) if todo else st.success("目前沒有待辦。")
+    st.caption(f"工作基準日 · {today:%Y/%m/%d}")
+    if todo:
+        event_types = sorted({item["事件"] for item in todo})
+        event = st.selectbox("待辦類型", event_types, index=None, placeholder="全部待辦")
+        visible = [item for item in todo if event is None or item["事件"] == event]
+        st.caption(f"顯示 {len(visible)} 筆，共 {len(todo)} 筆待辦")
+        st.dataframe(pd.DataFrame(visible), hide_index=True, width="stretch")
+    else:
+        st.success("目前沒有待辦。")
 
 # ---------- 主管週報 ----------
 elif page == "主管週報":
-    st.header("主管週報")
     c1, c2 = st.columns(2)
     start = c1.date_input("統計起日", value=today - timedelta(days=6))
     end = c2.date_input("統計迄日（含當日）", value=today)
+    if start > end:
+        st.error("統計起日須早於或等於迄日。")
+        st.stop()
     r = weekly_report(conn, CFG, TID, start, end)
+    for column, (label, value) in zip(st.columns(4), [
+        ("新進案件", len(r["new_cases"])),
+        ("已寄報價", r["sent_count"]),
+        ("歷史已寄", r["hist_count"]),
+        ("待核准", len(r["pending_approvals"])),
+    ]):
+        column.metric(label, value, border=True)
     html = render_report_html(r)
-    st.components.v1.html(html, height=700, scrolling=True)
     b1, b2 = st.columns(2)
     b1.download_button("下載 HTML", html.encode("utf-8"), f"weekly-{start}_{end}.html", "text/html")
     if b2.button("寄給業務主管"):
@@ -597,10 +673,11 @@ elif page == "主管週報":
             st.info(f"寄送結果：{res['status']} {res.get('note') or res.get('error') or ''}")
         except C.CaseError as e:
             st.error(str(e))
+    st.subheader("週報明細")
+    st.components.v1.html(html, height=700, scrolling=True)
 
 # ---------- 異動紀錄 ----------
 else:
-    st.header("異動紀錄")
     ev = conn.execute("SELECT e.at, c.case_no, e.kind, e.actor, e.detail FROM events e LEFT JOIN cases c ON c.id=e.case_id"
                       " WHERE e.tenant_id=? ORDER BY e.id DESC LIMIT 500", (TID,)).fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in ev]), hide_index=True, use_container_width=True)
