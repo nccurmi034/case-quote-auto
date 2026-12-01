@@ -1,17 +1,80 @@
 {
-  "_說明": "範例設定：欄位待以 D06/D09 原生設定取代。費率由試算說明 v1.0 活動算例 A 反推（管理費 12%、目標毛利 30%、底價毛利 18%）。",
+  "_說明": "只收錄企劃書有依據的設定；其餘標示待提供，須以 D06／D09 原生設定補齊。",
   "code": "event",
   "name": "活動製作",
   "followup_workdays": 2,
   "quote_valid_days": 7,
   "quote_remind_days": 2,
-  "pricing": {"mgmt_fee_rate": "0.12", "target_margin": "0.30", "min_margin": "0.18"},
+  "pricing": {
+    "mgmt_fee_rate": "0.12",
+    "target_margin": "0.30",
+    "min_margin": "0.18",
+    "source": "底價毛利 18% 見核准與寄送規則；管理費率 12%、目標毛利 30% 由驗收基準活動 A（成本 50,550／管理費 6,066／未稅建議 80,880）反推，待企業確認"
+  },
   "fields": [
-    {"code": "event_date", "label": "活動日期", "type": "date", "required": true},
-    {"code": "attendees", "label": "參加人數", "type": "number", "required": true},
-    {"code": "venue", "label": "場地", "type": "text", "required": true},
-    {"code": "service_items", "label": "服務內容", "type": "multi", "required": true,
-     "options": ["舞台", "燈光", "音響", "場佈", "主持", "餐飲"]},
-    {"code": "setup_halfdays", "label": "進場半天數", "type": "number", "required": false}
+    {
+      "code": "event_date",
+      "label": "活動日期",
+      "type": "date",
+      "required": false,
+      "source": "新案樣本 青禾基金會（下個月第一個週六＝11/7）",
+      "required_pending": true
+    },
+    {
+      "code": "attendees",
+      "label": "參加人數",
+      "type": "number",
+      "required": false,
+      "source": "新案樣本 沐光科技（約 350 → 420 人）、青禾（約 150 人）",
+      "required_pending": true
+    },
+    {
+      "code": "service_items",
+      "label": "服務內容",
+      "type": "multi",
+      "required": false,
+      "source": "痛點 P1 報價範圍歧義（舞台、燈光、音響）",
+      "options": [
+        "舞台",
+        "燈光",
+        "音響"
+      ],
+      "options_pending": true,
+      "required_pending": true
+    },
+    {
+      "code": "setup_halfdays",
+      "label": "進場半天數",
+      "type": "number",
+      "required": false,
+      "source": "新案樣本 拓岳建設（整天進場換算兩個半天）",
+      "required_pending": true
+    }
+  ],
+  "params": {},
+  "derived": [],
+  "pricing_items": [],
+  "regression": [],
+  "pending": [
+    {
+      "項目": "活動業必填欄位清單與每個欄位是否必填（D06／D09）",
+      "影響": "未設定前，系統只檢查三要素（窗口、預計啟動日、預算）與企劃書明載的必填欄位"
+    },
+    {
+      "項目": "「服務內容」的完整選項（目前只有：舞台、燈光、音響）",
+      "影響": "清單外的值暫不阻擋"
+    },
+    {
+      "項目": "計價項目、單價與公式（D09）",
+      "影響": "未設定前無法自動帶入計價項目，只能手動輸入金額"
+    },
+    {
+      "項目": "活動 A 的計價項目明細與輸入值，供算例回歸",
+      "影響": "無法對計價設定做回歸檢查"
+    },
+    {
+      "項目": "管理費率 12%、目標毛利 30% 是否正確（由驗收基準活動 A 反推；底價毛利 18% 為企劃書明載）",
+      "影響": "目前已用此值試算，若不正確報價會錯"
+    }
   ]
 }

@@ -2,15 +2,19 @@
 import json
 import os
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from casemgr import cases as C
 from casemgr.auth import authenticate
-from casemgr.config import load_config
+from casemgr.config import load_config, pending_items
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
+from casemgr.costing import case_items
+from casemgr.ingest import assign_source, ingest_file, unassigned_sources
+from casemgr.xlsx_config import export_industry, import_industry, validate_and_save
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import MailSettings
 from casemgr.quotes import approve_quote, pending_role, save_quote_version, sendable_problems
@@ -18,7 +22,7 @@ from casemgr.report import render_report_html, send_weekly_report, todo_items, w
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
 st.set_page_config(page_title="業務案件管理", layout="wide")
-CFG = load_config()
+CFG = load_config(Path(os.environ["CASEMGR_CONFIG"])) if os.environ.get("CASEMGR_CONFIG") else load_config()
 
 
 @st.cache_resource
@@ -59,9 +63,12 @@ else:
     st.sidebar.warning("此公司的人員名單待提供，暫時無法登入與核准報價。請在 config/tenants.json 填入。")
 me = user
 ACTOR = user["name"] if user else "未登入使用者"
+PENDING = pending_items(CFG)
+if PENDING:
+    st.sidebar.info(f"有 {len(PENDING)} 項設定待企業提供，詳見「設定管理」。")
 today = st.sidebar.date_input("基準日（可回放歷史日期）", value=date.today())
-page = st.sidebar.radio("功能", ["案件總覽", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
-                                 "待辦與期限", "主管週報", "異動紀錄"])
+page = st.sidebar.radio("功能", ["案件總覽", "素材匯入", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
+                                 "待辦與期限", "主管週報", "設定管理", "異動紀錄"])
 st.sidebar.caption(f"寄信模式：{MAIL.mode}" + {"dryrun": "（不實際寄出，存成 .eml）",
                                               "test": f"（一律改寄 {MAIL.test_to}）", "live": "（正式寄出）"}.get(MAIL.mode, ""))
 
@@ -248,10 +255,23 @@ elif page == "報價試算":
     st.header("報價試算（內部視圖）")
     case = case_picker("qt")
     ind = CFG.industries[tenant["industry"]]
-    st.caption(f"{ind.name} 設定：管理費率 {ind.mgmt_fee_rate:.0%}、目標毛利 {ind.target_margin:.0%}、"
-               f"底價毛利 {ind.min_margin:.0%}、稅率 {CFG.common.tax_rate:.0%}")
-    items = st.data_editor(pd.DataFrame([{"代碼": "item1", "項目": "", "金額": 0}]), num_rows="dynamic",
-                           use_container_width=True, key="items")
+    pct = lambda v: "待提供" if v is None else f"{v:.0%}"  # noqa: E731
+    st.caption(f"{ind.name} 設定：管理費率 {pct(ind.mgmt_fee_rate)}、目標毛利 {pct(ind.target_margin)}、"
+               f"底價毛利 {pct(ind.min_margin)}、稅率 {CFG.common.tax_rate:.0%}")
+    seed_key = f"items_seed_{case['id']}"
+    if st.button("依已確認需求帶入計價項目（產業設定公式）"):
+        try:
+            derived, auto = case_items(conn, CFG, TID, case["id"])
+            st.session_state[seed_key] = pd.DataFrame([{"代碼": c, "項目": l, "金額": int(a)} for c, l, a in auto])
+            st.session_state[seed_key + "_derived"] = {k: str(v) for k, v in derived.items()}
+            st.session_state[seed_key + "_v"] = st.session_state.get(seed_key + "_v", 0) + 1
+        except PricingError as e:
+            st.warning(f"無法自動帶入：{e}。請先在「需求確認與補件」確認相關欄位，或手動輸入。")
+    if st.session_state.get(seed_key + "_derived"):
+        st.caption("衍生值：" + "、".join(f"{k}={v}" for k, v in st.session_state[seed_key + "_derived"].items()))
+    seed = st.session_state.get(seed_key, pd.DataFrame([{"代碼": "item1", "項目": "", "金額": 0}]))
+    items = st.data_editor(seed, num_rows="dynamic", use_container_width=True, key=f"items_{case['id']}_{st.session_state.get(seed_key + '_v', 0)}")
+    st.caption("自動帶入的金額可以手動修改；任何修改都會在建立報價版本時保存，並需重新核准。")
     c1, c2 = st.columns(2)
     manual = c1.text_input("人工改價（未稅，可留空）")
     budget_v = next((v.confirmed for v in C.field_views(conn, CFG, TID, case["id"])
@@ -345,6 +365,75 @@ elif page == "核准與寄送":
                 resolve_uncertain(conn, CFG, TID, o["id"], True, today, ACTOR, note); st.rerun()
             if b2.button("確認未送達（可重寄）", key=f"un2{o['id']}"):
                 resolve_uncertain(conn, CFG, TID, o["id"], False, today, ACTOR, note); st.rerun()
+
+# ---------- 素材匯入 ----------
+elif page == "素材匯入":
+    st.header("素材匯入（EML 來信、逐字稿、業務筆記）")
+    st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；依寄件人信箱對到既有案件，對不到的放在下方待歸案。")
+    c1, c2 = st.columns(2)
+    text_kind = c1.selectbox("文字檔（.txt）的來源類型", ["業務筆記", "錄音逐字稿"])
+    text_date = c2.date_input("文字檔的發言日期", value=today)
+    files = st.file_uploader("選擇檔案（可多選）", type=["eml", "txt"], accept_multiple_files=True)
+    if files and st.button(f"匯入 {len(files)} 個檔案"):
+        results = [ingest_file(conn, CFG, TID, f.name, f.getvalue(), ACTOR, text_kind, text_date) for f in files]
+        st.dataframe(pd.DataFrame(results), hide_index=True, use_container_width=True)
+    pending = unassigned_sources(conn, TID)
+    st.subheader(f"待歸案來源（{len(pending)}）")
+    cases_ = [dict(r) for r in conn.execute("SELECT id, case_no, company_name FROM cases WHERE tenant_id=? ORDER BY id DESC", (TID,))]
+    for srow in pending:
+        with st.expander(f"{srow['received_on']}　{srow['kind']}　{srow['ref'] or ''}" + ("　⚠️可疑" if srow["suspicious"] else "")):
+            if srow["suspicious"]:
+                st.error(f"可疑：{srow['suspicious_reason']}（信中指令不會執行）")
+            st.text(srow["body"][:2000])
+            mode = st.radio("歸案方式", ["歸入既有案件", "建立新案件"], key=f"m{srow['id']}", horizontal=True)
+            try:
+                if mode == "歸入既有案件" and cases_:
+                    target = st.selectbox("案件", cases_, key=f"c{srow['id']}",
+                                          format_func=lambda r: f"{r['case_no']} {r['company_name']}")
+                    if st.button("歸案", key=f"b{srow['id']}"):
+                        assign_source(conn, TID, srow["id"], ACTOR, case_id=target["id"]); st.rerun()
+                else:
+                    comp = st.text_input("客戶公司", key=f"co{srow['id']}")
+                    em = st.text_input("登記信箱（沒有可留空）", key=f"em{srow['id']}")
+                    if st.button("建立並歸案", key=f"nb{srow['id']}"):
+                        assign_source(conn, TID, srow["id"], ACTOR, company=comp, contact_email=em); st.rerun()
+            except C.CaseError as e:
+                st.error(str(e))
+    st.caption("歸案後，到「需求確認與補件」或「新增來源」把信中的需求填成欄位候選值。")
+
+# ---------- 設定管理 ----------
+elif page == "設定管理":
+    st.header("產業設定管理（XLSX）")
+    st.caption("下載目前設定 → 在 Excel 修改欄位、參數、公式與算例 → 上傳。系統會檢查代碼、型別、率值、公式白名單與前後順序，"
+               "並重跑已知算例，全部通過才生效；舊版自動備份到 config/industries/history/。")
+    st.subheader("待企業提供的設定")
+    st.caption("以下是企劃書沒有提供的資料。系統不會自行填值，補齊前相關功能會被阻擋或只做最低限度檢查。")
+    st.dataframe(pd.DataFrame(PENDING), hide_index=True, use_container_width=True)
+    ind = CFG.industries[tenant["industry"]]
+    st.download_button(f"下載「{ind.name}」設定 XLSX", export_industry(ind), f"{ind.code}-config.xlsx")
+    st.subheader("欄位與企劃書依據")
+    st.table(pd.DataFrame([{"代碼": f.code, "名稱": f.label, "型別": f.type, "必填": "是" if f.required else "否",
+                            "選項": "、".join(f.options) + ("（待補齊）" if f.options_pending else ""), "依據": f.source}
+                           for f in ind.fields]))
+    st.subheader("計價公式")
+    formulas = ([{"類別": "衍生值", "代碼": c, "名稱": l, "公式": f} for c, l, f in ind.derived] +
+                [{"類別": "計價項目", "代碼": c, "名稱": l, "公式": f} for c, l, f in ind.pricing_items])
+    if formulas:
+        st.table(pd.DataFrame(formulas))
+        st.write("參數：" + "、".join(f"{k}={v}" for k, v in ind.params.items()))
+    else:
+        st.info("尚未設定計價公式（待企業提供）。報價試算需手動輸入計價項目金額。")
+    up = st.file_uploader("上傳修改後的設定 XLSX", type=["xlsx"])
+    if up is not None:
+        try:
+            d = import_industry(up.getvalue())
+            if st.button(f"檢查並套用「{d.get('name')}」設定"):
+                new, path = validate_and_save(d)
+                C.log_event(conn, TID, None, "更新產業設定", ACTOR, industry=new.code, file=up.name)
+                conn.commit()
+                st.success(f"設定檢查與算例回歸通過，已儲存到 {path}。重新整理頁面後生效。")
+        except ValueError as e:
+            st.error(f"設定未通過，沒有套用：{e}")
 
 # ---------- 待辦與期限 ----------
 elif page == "待辦與期限":

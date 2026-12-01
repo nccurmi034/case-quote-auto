@@ -6,7 +6,8 @@ from casemgr import cases as C
 from casemgr.config import load_config
 from casemgr.db import connect
 
-CFG = load_config()
+FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "config"  # 測試專用設定
+CFG = load_config(FIX)
 
 
 @pytest.fixture

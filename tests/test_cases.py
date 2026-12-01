@@ -2,13 +2,14 @@ from datetime import date
 
 import pytest
 
+FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "config"  # 測試專用設定
 from casemgr import cases as C
 from casemgr.config import load_config
 from casemgr.db import connect
 from casemgr.pricing import calculate_quote
 from casemgr.quotes import save_quote_version
 
-CFG = load_config()
+CFG = load_config(FIX)
 
 
 @pytest.fixture

@@ -29,7 +29,7 @@ class MailSettings:
     port: int = 587
     user: str = ""
     password: str = ""
-    sender: str = "noreply@test.example"
+    sender: str = ""
     test_to: str = ""
     outbox_dir: str = "data/outbox"
     use_ssl: bool = False
@@ -39,7 +39,7 @@ class MailSettings:
         e = os.environ
         return cls(mode=e.get("MAIL_MODE", "dryrun"), host=e.get("SMTP_HOST", ""),
                    port=int(e.get("SMTP_PORT", "587")), user=e.get("SMTP_USER", ""),
-                   password=e.get("SMTP_PASSWORD", ""), sender=e.get("MAIL_FROM", "noreply@test.example"),
+                   password=e.get("SMTP_PASSWORD", ""), sender=e.get("MAIL_FROM", ""),
                    test_to=e.get("MAIL_TEST_TO", ""), outbox_dir=e.get("MAIL_OUTBOX_DIR", "data/outbox"),
                    use_ssl=e.get("SMTP_SSL", "") == "1")
 
@@ -50,6 +50,8 @@ class MailSettings:
             raise CaseError("測試模式需設定 MAIL_TEST_TO（許可測試地址）")
         if self.mode in ("test", "live") and not self.host:
             raise CaseError("請設定 SMTP_HOST")
+        if self.mode in ("test", "live") and not self.sender:
+            raise CaseError("請設定 MAIL_FROM（寄件人地址）")
 
 
 @dataclass
@@ -111,7 +113,7 @@ def send_mail(conn, settings: MailSettings, *, tenant_id: int, case_id: Optional
             raise CaseError("寄送前檢查未通過：" + "；".join(problems))
 
     msg = EmailMessage()
-    msg["From"] = settings.sender
+    msg["From"] = settings.sender or "（未設定寄件人）"
     msg["Subject"] = f"[測試] {subject}" if settings.mode == "test" else subject
     delivered = to + cc
     if settings.mode == "test":

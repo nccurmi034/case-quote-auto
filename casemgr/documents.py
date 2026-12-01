@@ -27,7 +27,7 @@ def customer_quote_data(conn, cfg: Config, tenant_id: int, quote_id: int) -> dic
         "quote_no": q["quote_no"] or f"v{q['version']}",
         "quote_date": q["quote_date"],
         "valid_until": quote_valid_until(cfg, tenant["industry"], q).isoformat(),
-        "services": [i["label"] for i in json.loads(q["items"]) if i["label"]],
+        "services": [i["label"] for i in json.loads(q["items"]) if i["label"] and i["amount"] > 0],
         "included": json.loads(q["included"] or "[]"),
         "excluded": json.loads(q["excluded"] or "[]"),
         "price_ex_tax": q["price_ex_tax"],

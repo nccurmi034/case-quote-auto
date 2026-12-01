@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
+FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "config"  # 測試專用設定
 from casemgr import cases as C
 from casemgr.config import load_config
 from casemgr.db import connect
@@ -16,7 +17,7 @@ from casemgr.quotes import approve_quote, save_quote_version, sendable_problems
 from casemgr.report import render_report_html, send_weekly_report, todo_items, weekly_report
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
-CFG = load_config()
+CFG = load_config(FIX)
 
 
 @pytest.fixture
@@ -156,7 +157,7 @@ def test_test_mode_redirects_to_test_address(conn, monkeypatch):
         def send_message(self, msg, to_addrs): sent["to"], sent["msg"] = to_addrs, msg
 
     monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
-    settings = MailSettings(mode="test", host="smtp.test", test_to="qa@test.example")
+    settings = MailSettings(mode="test", host="smtp.test", test_to="qa@test.example", sender="noreply@test.example")
     tid, cid = proposal_case(conn)
     qid = make_quote(conn, tid, cid)
     approve_quote(conn, tid, qid, "主管B")
@@ -175,7 +176,7 @@ def test_uncertain_result_blocks_blind_resend(conn, monkeypatch):
         def send_message(self, *a, **k): raise smtplib.SMTPServerDisconnected("lost")
 
     monkeypatch.setattr("smtplib.SMTP", Flaky)
-    settings = MailSettings(mode="test", host="smtp.test", test_to="qa@test.example")
+    settings = MailSettings(mode="test", host="smtp.test", test_to="qa@test.example", sender="noreply@test.example")
     tid, cid = proposal_case(conn)
     qid = make_quote(conn, tid, cid)
     approve_quote(conn, tid, qid, "主管B")

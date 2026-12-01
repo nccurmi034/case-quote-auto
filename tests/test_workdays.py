@@ -1,9 +1,10 @@
 from datetime import date
 
+FIX = __import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "config"  # 測試專用設定
 from casemgr.config import load_config
 from casemgr.workdays import add_workdays, followup_status, quote_validity_status
 
-H = load_config().common.holidays
+H = load_config(FIX).common.holidays
 
 
 def test_plan_example_sent_on_holiday_1009():
