@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS events (
 # 舊資料庫補欄位（CREATE TABLE IF NOT EXISTS 不會新增欄位）
 MIGRATIONS = {
     "quotes": {"quote_no": "TEXT", "included": "TEXT", "excluded": "TEXT", "sent_on": "TEXT"},
-    "staff": {"email": "TEXT"},
+    "staff": {"email": "TEXT", "pin_hash": "TEXT"},   # pin_hash：PBKDF2 加鹽雜湊，未設定者無法登入
     "sources": {"suspicious": "INTEGER NOT NULL DEFAULT 0", "suspicious_reason": "TEXT"},
 }
 
