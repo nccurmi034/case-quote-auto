@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import date
 from typing import Optional
 
@@ -111,17 +112,44 @@ def approve_quote(conn, tenant_id: int, quote_id: int, approver: str, decision: 
         raise CaseError("決定只能是核准或退回")
     if decision == "退回" and not note.strip():
         raise CaseError("退回需填寫原因")
-    conn.execute("INSERT INTO approvals (quote_id, role, approver, decision, note) VALUES (?,?,?,?,?)",
-                 (quote_id, role, approver, decision, note or None))
+    try:
+        conn.execute("INSERT INTO approvals (quote_id, role, approver, decision, note) VALUES (?,?,?,?,?)",
+                     (quote_id, role, approver, decision, note or None))
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise CaseError("此關卡已有人簽核，請重新整理後再試") from None
     if decision == "退回":
         status = "退回"
     else:
         status = "待加簽" if pending_role(conn, q) else "已核准"
-    conn.execute("UPDATE quotes SET status=? WHERE id=?", (status, quote_id))
+    # 以原狀態為條件更新，避免兩人同時簽核造成狀態錯亂
+    cur = conn.execute("UPDATE quotes SET status=? WHERE id=? AND status=?", (status, quote_id, q["status"]))
+    if cur.rowcount != 1:
+        conn.rollback()
+        raise CaseError("報價狀態已被變更，請重新整理後再試")
     log_event(conn, tenant_id, q["case_id"], f"報價{decision}", approver, version=q["version"], role=role,
               status=status, note=note)
     conn.commit()
     return status
+
+
+def pending_for(conn, tenant_id: int, approver: str) -> list[dict]:
+    """此人目前可以簽核的報價：同公司、在職、輪到其職務，且不是自己建立的。
+    輪到哪個職務以 approver_role_for 為準（業務主管自建的報價，第一關由總經理核准）。"""
+    me = conn.execute("SELECT role FROM staff WHERE tenant_id=? AND name=? AND active=1",
+                      (tenant_id, approver)).fetchone()
+    if me is None:
+        return []
+    rows = conn.execute("SELECT q.* FROM quotes q JOIN cases c ON c.id=q.case_id"
+                        " WHERE c.tenant_id=? AND q.status IN ('待送核','待加簽') ORDER BY q.id", (tenant_id,))
+    mine = []
+    for q in rows:
+        role = pending_role(conn, q)
+        if role is None or q["created_by"] == approver:
+            continue
+        if approver_role_for(conn, tenant_id, q, role) == me["role"]:
+            mine.append(dict(q))
+    return mine
 
 
 def sendable_problems(conn, tenant_id: int, quote_id: int) -> list[str]:

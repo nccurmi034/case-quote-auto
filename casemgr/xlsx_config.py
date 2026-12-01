@@ -138,7 +138,7 @@ def validate_and_save(content: bytes, filename: str, config_dir: Path = CONFIG_D
     for other in sorted(folder.glob("*.xlsx")):
         if other.name == target.name or other.name.startswith("~$"):
             continue
-        if _industry_name(load_workbook(other, read_only=True), other.stem) == ind.name:
+        if _industry_name(load_workbook(io.BytesIO(other.read_bytes()), read_only=True), other.stem) == ind.name:
             raise ValueError(f"已經有「{ind.name}」的設定檔 {other.name}。要更新請用相同檔名上傳以取代；"
                              "同一產業不能有兩份設定檔")
     if target.exists():

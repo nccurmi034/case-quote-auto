@@ -1,4 +1,4 @@
-"""業務案件管理與報價自動化：第一步驟 Streamlit 介面。執行：streamlit run app.py"""
+"""業務案件管理與報價自動化：Streamlit 介面（帳號密碼登入）。執行：streamlit run app.py"""
 import json
 import os
 from datetime import date, timedelta
@@ -7,8 +7,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from casemgr import auth as A
 from casemgr import cases as C
-from casemgr.auth import apply_pin_hashes, authenticate, is_locked, verify_admin
+from casemgr import login_page
 from casemgr.config import CONFIG_DIR, load_config, pending_items
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
@@ -20,7 +21,8 @@ from casemgr.ingest import assign_source, ingest_file, ingest_zip, unassigned_so
 from casemgr.xlsx_config import validate_and_save, validate_and_save_tenants
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import PREVIEW, MailSettings
-from casemgr.quotes import approve_quote, pending_role, save_quote_version, sendable_problems
+from casemgr.quotes import (approve_quote, approver_role_for, pending_for, pending_role, save_quote_version,
+                            sendable_problems)
 from casemgr.report import render_report_html, send_weekly_report, todo_items, weekly_report
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
@@ -42,53 +44,41 @@ def _secret(key, default=None):
 def get_conn():
     conn = connect(os.environ.get("CASEMGR_DB", "data/casemgr.db"))
     C.seed_tenants(conn, CFG)
-    pins = _secret("pins")
-    if pins:
-        apply_pin_hashes(conn, dict(pins))
+    accounts = _secret("accounts")
+    if accounts:
+        A.apply_account_hashes(conn, accounts)
     return conn
 
 
 conn = get_conn()
 MAIL = MailSettings.from_env()
 
-# ---------- 側邊欄：身分與試用公司 ----------
+# ---------- 登入：身分與所屬公司只認帳號 ----------
 _codes = [t["code"] for t in CFG.tenants]
 tenants = sorted([dict(r) for r in conn.execute("SELECT * FROM tenants") if r["code"] in _codes],
                  key=lambda r: _codes.index(r["code"]))
-tenant = st.sidebar.selectbox("試用公司", tenants, format_func=lambda r: f"{r['name']}（{CFG.industries[r['industry']].name}）")
-TID = tenant["id"]
-staff = [dict(r) for r in conn.execute("SELECT name, role FROM staff WHERE tenant_id=? AND active=1", (TID,))]
-# ---------- PIN 登入：核准與寄送只認登入身分 ----------
-user = st.session_state.get("user")
-if user and user["tenant_id"] != TID:
-    st.session_state.pop("user"); st.session_state.pop("admin", None); user = None
-if user:
-    st.sidebar.success(f"已登入：{user['name']}／{user['role']}")
-    if st.sidebar.button("登出"):
-        C.log_event(conn, TID, None, "登出", user["name"]); conn.commit()
-        st.session_state.pop("user"); st.session_state.pop("admin", None); st.rerun()
-elif staff:
-    with st.sidebar.form("login"):
-        who = st.selectbox("人員", [s["name"] for s in staff])
-        pin = st.text_input("PIN", type="password")
-        if st.form_submit_button("登入"):
-            u = authenticate(conn, TID, who, pin)
-            if u:
-                st.session_state["user"] = u; st.rerun()
-            elif is_locked(conn, TID, who):
-                st.error("連續輸錯次數過多，請 15 分鐘後再試。")
-            else:
-                st.error("登入失敗（人員或 PIN 不正確，或尚未設定 PIN）")
-else:
-    st.sidebar.warning("此公司沒有人員名單，暫時無法登入與核准報價。請在 config/試用客戶設定.xlsx 的「人員」分頁填入。")
-if not user:
-    # 所有功能都要先登入：只看得到自己公司的資料，所有操作都記在登入者名下（建立者、確認者、核准者）
-    st.header("業務案件管理")
-    st.info("請先在左側選擇試用公司，並以人員名單中的姓名與 PIN 登入。PIN 由管理者用 scripts/set_pin.py 設定。")
+ADMIN_HASH = _secret("CASEMGR_ADMIN_PASSWORD_HASH")
+# 所有功能都要登入：只看得到自己公司的資料，所有操作都記在登入者名下（建立者、確認者、核准者）
+me = A.current_user(conn, st.session_state.get("user"))
+tenant = next((t for t in tenants if me and t["id"] == me["tenant_id"]), None)
+if tenant is None:
+    if "user" in st.session_state:   # 登入已失效（停用、離職）：清掉畫面上殘留的資料
+        for k in list(st.session_state):
+            del st.session_state[k]
+    login_page.render(conn, tenants, ADMIN_HASH)
     st.stop()
-me = user
-ACTOR = user["name"]
-ADMIN_HASH = _secret("CASEMGR_ADMIN_PIN_HASH")
+TID = tenant["id"]
+ACTOR = me["name"]
+st.sidebar.markdown(f"**{tenant['name']}**（{CFG.industries[tenant['industry']].name}）")
+st.sidebar.success(f"已登入：{me['name']}／{me['role']}")
+if st.sidebar.button("登出"):
+    C.log_event(conn, TID, None, "登出", me["name"]); conn.commit()
+    for k in list(st.session_state):   # 清掉上一位使用者留在畫面上的資料
+        del st.session_state[k]
+    st.rerun()
+n_mine = len(pending_for(conn, TID, me["name"]))
+if n_mine:
+    st.sidebar.info(f"有 {n_mine} 份報價等你簽核，請到「核准與寄送」。")
 PENDING = pending_items(CFG)
 if PENDING:
     st.sidebar.info(f"有 {len(PENDING)} 項待提供事項，詳見「設定管理」。")
@@ -349,10 +339,8 @@ elif page == "報價試算":
 # ---------- 核准與寄送 ----------
 elif page == "核准與寄送":
     st.header("核准與寄送")
-    if not user:
-        st.warning("核准與寄送需要先在左側以 PIN 登入。PIN 由管理者用 scripts/set_pin.py 設定。")
-        st.stop()
-    st.caption(f"目前登入：{user['name']}（{user['role']}）。核准只認登入身分，且須為人員名單中在職、角色相符的人。")
+    st.caption(f"以 {me['name']}／{me['role']} 身分操作。核准只認登入者在人員名單中的在職角色，且不可核准自己建立的報價。")
+    mine = {p["id"] for p in pending_for(conn, TID, me["name"])}
     qs = conn.execute("SELECT q.*, c.case_no, c.company_name FROM quotes q JOIN cases c ON c.id=q.case_id"
                       " WHERE c.tenant_id=? AND q.status != '作廢' ORDER BY q.id DESC", (TID,)).fetchall()
     if not qs:
@@ -366,15 +354,20 @@ elif page == "核准與寄送":
             if appr:
                 st.table(pd.DataFrame([dict(a) for a in appr]))
             if q["status"] in ("待送核", "待加簽"):
-                st.write(f"等待：**{pending_role(conn, q)}**")
-                note = st.text_input("意見（退回必填）", key=f"an{q['id']}")
-                a1, a2 = st.columns(2)
-                for col, dec in ((a1, "核准"), (a2, "退回")):
-                    if col.button(dec, key=f"a{dec}{q['id']}"):
-                        try:
-                            approve_quote(conn, TID, q["id"], ACTOR, dec, note); st.rerun()
-                        except C.CaseError as e:
-                            st.error(str(e))
+                stage = pending_role(conn, q)
+                need = approver_role_for(conn, TID, q, stage)
+                st.write(f"等待：**{need}**" + (f"（業務主管自建的報價，「{stage}」這一關由{need}核准）" if need != stage else ""))
+                if q["id"] not in mine:
+                    st.caption("目前不是輪到你簽核" + ("（自己建立的報價需由他人核准）" if q["created_by"] == ACTOR else "") + "。")
+                else:
+                    note = st.text_input("意見（退回必填）", key=f"an{q['id']}")
+                    a1, a2 = st.columns(2)
+                    for col, dec in ((a1, "核准"), (a2, "退回")):
+                        if col.button(dec, key=f"a{dec}{q['id']}"):
+                            try:
+                                approve_quote(conn, TID, q["id"], ACTOR, dec, note); st.rerun()
+                            except C.CaseError as e:
+                                st.error(str(e))
             try:
                 data = customer_quote_data(conn, CFG, TID, q["id"])
                 st.download_button("下載客戶報價單 DOCX", build_quote_docx(data), f"{data['quote_no']}.docx",
@@ -521,19 +514,8 @@ elif page == "設定管理":
                "上傳新的或修改後的設定檔時，會檢查代碼、型別、率值、公式白名單與前後順序，並重跑試算說明的已知算例，"
                "全部通過才生效；舊版自動備份到 config/industries/history/。換產業只換設定檔，不改程式。")
     with st.expander("系統管理者（千早數位）：備份與上傳設定檔", expanded=bool(st.session_state.get("admin"))):
-        if not ADMIN_HASH:
-            st.info("尚未設定管理者 PIN（CASEMGR_ADMIN_PIN_HASH），備份與上傳設定檔只能在主機上用指令操作。")
-        elif not st.session_state.get("admin"):
-            apin = st.text_input("管理者 PIN", type="password", key="admin_pin")
-            if st.button("驗證管理者"):
-                if is_locked(conn, TID, "系統管理者"):
-                    st.error("連續輸錯次數過多，請 15 分鐘後再試。")
-                elif verify_admin(apin, ADMIN_HASH):
-                    st.session_state["admin"] = True
-                    C.log_event(conn, TID, None, "登入成功", "系統管理者", by=ACTOR); conn.commit(); st.rerun()
-                else:
-                    C.log_event(conn, TID, None, "登入失敗", "系統管理者", by=ACTOR); conn.commit()
-                    st.error("管理者 PIN 不正確")
+        if login_page.admin_gate(conn, ADMIN_HASH):
+            st.success("已驗證管理者身分。")
     ADMIN = bool(st.session_state.get("admin"))
     db_path = os.environ.get("CASEMGR_DB", "data/casemgr.db")
     if ADMIN and os.path.exists(db_path):
@@ -610,8 +592,6 @@ elif page == "主管週報":
     b1, b2 = st.columns(2)
     b1.download_button("下載 HTML", html.encode("utf-8"), f"weekly-{start}_{end}.html", "text/html")
     if b2.button("寄給業務主管"):
-        if not user:
-            st.error("寄送週報需要先登入。"); st.stop()
         try:
             res = send_weekly_report(conn, CFG, MAIL, TID, start, end, ACTOR)
             st.info(f"寄送結果：{res['status']} {res.get('note') or res.get('error') or ''}")

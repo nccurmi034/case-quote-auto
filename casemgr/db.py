@@ -155,13 +155,22 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT,                   -- JSON
     at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- 登入嘗試（含不存在的帳號），用來做連續輸錯鎖定
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
 # 舊資料庫補欄位（CREATE TABLE IF NOT EXISTS 不會新增欄位）
 MIGRATIONS = {
     "quotes": {"quote_no": "TEXT", "included": "TEXT", "excluded": "TEXT", "sent_on": "TEXT"},
-    "staff": {"email": "TEXT", "pin_hash": "TEXT"},
+    # 帳號資料掛在人員名單上；password_hash 為 PBKDF2 加鹽雜湊。舊版的 pin_hash 欄位保留不動、不再使用
+    "staff": {"email": "TEXT", "username": "TEXT", "password_hash": "TEXT", "account_status": "TEXT",
+              "account_requested_at": "TEXT"},
     "sources": {"suspicious": "INTEGER NOT NULL DEFAULT 0", "suspicious_reason": "TEXT"},
 }
 
@@ -172,6 +181,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for col, decl in cols.items():
             if col not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    # 索引要等欄位補齊後才能建立
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_username ON staff(username)")
     conn.commit()
 
 

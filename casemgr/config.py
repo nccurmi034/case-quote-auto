@@ -185,9 +185,12 @@ def pending_items(cfg: "Config") -> list[dict]:
 
 def load_tenants_xlsx(path: Path) -> list[dict]:
     """讀「試用客戶設定.xlsx」：客戶分頁（代碼、公司、產業、產業設定檔、信箱網域）與人員分頁。"""
+    import io
+
     from openpyxl import load_workbook
 
-    wb = load_workbook(path, read_only=True, data_only=True)
+    # 先讀進記憶體：唯讀模式直接開檔會讓檔案一直被占用，Windows 上無法刪除或覆寫
+    wb = load_workbook(io.BytesIO(path.read_bytes()), read_only=True, data_only=True)
 
     def table(sheet, first):
         rows = list(wb[sheet].iter_rows(values_only=True))
