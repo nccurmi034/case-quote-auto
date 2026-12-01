@@ -93,8 +93,10 @@ def fingerprint(body: str, sender: str = "", sent_at: str = "", message_id: str 
     if message_id:
         basis = "mid:" + message_id.strip().lower()
     else:
-        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", body or ""))
-        text = re.sub(r"^(>|fwd?:|轉寄:)+", "", text, flags=re.I)
+        text = unicodedata.normalize("NFKC", body or "")
+        text = re.sub(r"(?m)^\s*>+", "", text)            # 去掉引用符號
+        text = re.sub(r"\s+", "", text)
+        text = re.sub(r"^(fwd?:|轉寄:)+", "", text, flags=re.I)
         basis = f"{sender.strip().lower()}|{sent_at.strip()}|{text}"
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
@@ -148,11 +150,13 @@ def detect_suspicious(body: str, patterns) -> list[str]:
 
 def register_source(conn, tenant_id: int, case_id: Optional[int], kind: str, received_on: date,
                     body: str, ref: str = "", sender: str = "", sent_at: str = "",
-                    message_id: str = "", suspicious_patterns=()) -> tuple[int, bool]:
-    """保存來源證據。重複轉寄仍保存一份紀錄，但標記 duplicate_of，只計一次。"""
+                    message_id: str = "", suspicious_patterns=(),
+                    body_for_fingerprint: Optional[str] = None) -> tuple[int, bool]:
+    """保存來源證據。重複轉寄仍保存一份紀錄，但標記 duplicate_of，只計一次。
+    轉寄信請以原寄件人、原發送時間與原文（body_for_fingerprint）計算指紋。"""
     if kind not in SOURCE_PRIORITY:
         raise CaseError(f"來源類型不合法：{kind}")
-    fp = fingerprint(body, sender, sent_at, message_id)
+    fp = fingerprint(body if body_for_fingerprint is None else body_for_fingerprint, sender, sent_at, message_id)
     first = conn.execute("SELECT id FROM sources WHERE tenant_id=? AND fingerprint=? AND duplicate_of IS NULL",
                          (tenant_id, fp)).fetchone()
     flags = detect_suspicious(body, suspicious_patterns) if kind == "客戶來信" else []

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -19,7 +20,7 @@ class FieldDef:
     options: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Industry:
     code: str
     name: str
@@ -30,6 +31,11 @@ class Industry:
     target_margin: Decimal
     min_margin: Decimal
     fields: tuple[FieldDef, ...]
+    params: dict = field(default_factory=dict)          # 參數（單價等）
+    derived: tuple = ()                                 # ((代碼, 名稱, 公式), ...)
+    pricing_items: tuple = ()                           # ((代碼, 名稱, 公式), ...)
+    regression: tuple = ()                              # 已知算例
+    raw: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -70,24 +76,63 @@ def _rate(value: str, name: str) -> Decimal:
     return r
 
 
-def load_industry(path: Path) -> Industry:
-    d = json.loads(path.read_text(encoding="utf-8"))
+LEAD_CODES = {"contact", "contact_email", "start_date", "budget"}
+
+
+def industry_from_dict(d: dict, name: str = "設定", lead_codes: set[str] = LEAD_CODES) -> Industry:
+    """檢查並建立產業設定：代碼唯一、前序依賴、型別、必填、率值範圍，最後跑已知算例回歸。"""
+    from .formula import FormulaError, check_definitions
+
+    for key in ("code", "name", "fields", "pricing", "followup_workdays", "quote_valid_days", "quote_remind_days"):
+        if key not in d or d[key] in (None, ""):
+            raise ValueError(f"{name} 缺少必填設定：{key}")
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", d["code"]):
+        raise ValueError(f"{name} 產業代碼只能用小寫英文、數字、底線：{d['code']}")
     fields = tuple(_field(f) for f in d["fields"])
     codes = [f.code for f in fields]
     if len(codes) != len(set(codes)):
-        raise ValueError(f"{path.name} 欄位代碼重複")
+        raise ValueError(f"{name} 欄位代碼重複")
+    for k in ("followup_workdays", "quote_valid_days", "quote_remind_days"):
+        if int(d[k]) < 0:
+            raise ValueError(f"{name} {k} 不可為負數")
     p = d["pricing"]
     target, minimum = _rate(p["target_margin"], "目標毛利率"), _rate(p["min_margin"], "最低毛利率")
     if minimum > target:
-        raise ValueError(f"{path.name} 最低毛利率不可高於目標毛利率")
-    return Industry(
+        raise ValueError(f"{name} 最低毛利率不可高於目標毛利率")
+    params = {k: str(v) for k, v in (d.get("params") or {}).items()}
+    for k, v in params.items():
+        try:
+            Decimal(v)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"{name} 參數 {k} 不是數字：{v}") from exc
+    derived = tuple((x["code"], x["label"], x["formula"]) for x in d.get("derived", []))
+    items = tuple((x["code"], x["label"], x["formula"]) for x in d.get("pricing_items", []))
+    known = set(codes) | set(lead_codes) | set(params)
+    if len(known) != len(codes) + len(set(lead_codes)) + len(params):
+        raise ValueError(f"{name} 參數代碼與欄位代碼重複")
+    try:
+        check_definitions([(c, f) for c, _, f in derived + items], known)
+    except FormulaError as exc:
+        raise ValueError(f"{name} 公式檢查失敗：{exc}") from exc
+    ind = Industry(
         code=d["code"], name=d["name"],
         followup_workdays=int(d["followup_workdays"]),
         quote_valid_days=int(d["quote_valid_days"]),
         quote_remind_days=int(d["quote_remind_days"]),
         mgmt_fee_rate=_rate(p["mgmt_fee_rate"], "管理費率"),
         target_margin=target, min_margin=minimum, fields=fields,
+        params=params, derived=derived, pricing_items=items,
+        regression=tuple(d.get("regression", [])), raw=d,
     )
+    from .costing import run_regression
+    failures = run_regression(ind)
+    if failures:
+        raise ValueError(f"{name} 算例回歸未通過：" + "；".join(failures))
+    return ind
+
+
+def load_industry(path: Path) -> Industry:
+    return industry_from_dict(json.loads(path.read_text(encoding="utf-8")), path.name)
 
 
 def load_config(config_dir: Path = CONFIG_DIR) -> Config:
@@ -101,7 +146,7 @@ def load_config(config_dir: Path = CONFIG_DIR) -> Config:
         suspicious_patterns=tuple((p["pattern"], p["reason"]) for p in c.get("suspicious_patterns", [])),
     )
     cfg = Config(common=common)
-    for p in sorted((config_dir / "industries").glob("*.json")):
+    for p in sorted((config_dir / "industries").glob("*.json")):  # history/ 子資料夾不讀
         ind = load_industry(p)
         clash = {f.code for f in ind.fields} & {f.code for f in common.lead_fields}
         if clash:
