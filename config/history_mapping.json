@@ -1,0 +1,19 @@
+{
+  "_說明": "D07 歷史追蹤表欄位對照：左邊是系統欄位，右邊填 D07 的實際欄名。企劃書沒有提供 D07 的欄名，因此全部待提供；取得 D07 後可在「歷史匯入」頁對照並儲存。",
+  "sheet": null,
+  "columns": {
+    "company": null,
+    "contact_email": null,
+    "owner": null,
+    "stage": null,
+    "first_contact_on": null,
+    "quote_no": null,
+    "quote_date": null,
+    "sent_on": null,
+    "approval": null,
+    "price_ex_tax": null,
+    "price_incl_tax": null,
+    "followup_sent_on": null,
+    "replied_on": null
+  }
+}

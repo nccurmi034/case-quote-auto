@@ -10,7 +10,7 @@ from .cases import LOST, STAGES, get_tenant
 from .config import Config
 from .mailer import Attachment, MailSettings, send_mail
 from .quotes import pending_role, quote_valid_until
-from .workdays import followup_status
+from .workdays import followup_status, quote_expiry
 
 
 def todo_items(conn, cfg: Config, tenant_id: int, as_of: date) -> list[dict]:
@@ -36,20 +36,35 @@ def todo_items(conn, cfg: Config, tenant_id: int, as_of: date) -> list[dict]:
             add(r, "補件追問", due, st, f"{r['sent_on']} 寄出補件信，尚未收到實質回覆（{items}）",
                 "電話或再次來信追問；收到實質回覆後在系統標記")
 
-    # 報價效期：只提醒提案階段，取最後一份已寄出的報價
+    # 報價效期：只提醒提案階段，取最後一份已寄出的報價（系統報價或 D07 歷史報價）
     for c in conn.execute("SELECT * FROM cases WHERE tenant_id=? AND stage='提案'", (tenant_id,)):
+        cands = []
         q = conn.execute("SELECT * FROM quotes WHERE case_id=? AND status='已寄出' ORDER BY version DESC LIMIT 1",
                          (c["id"],)).fetchone()
-        if q is None:
+        if q is not None:
+            cands.append((quote_valid_until(cfg, tenant["industry"], q), f"報價 v{q['version']}", ""))
+        h = conn.execute("SELECT * FROM history_quotes WHERE case_id=? AND sent_on IS NOT NULL AND sent_on <= ?"
+                         " ORDER BY quote_date DESC LIMIT 1", (c["id"], as_of.isoformat())).fetchone()
+        if h is not None and h["quote_date"]:
+            note = "（報價日以寄送日代入）" if h["quote_date_basis"] == "以寄送日代入" else ""
+            cands.append((quote_expiry(date.fromisoformat(h["quote_date"]), ind.quote_valid_days),
+                          f"歷史報價 {h['quote_no']}", note))
+        if not cands:
             continue
-        expiry = quote_valid_until(cfg, tenant["industry"], q)
+        expiry, label, note = max(cands, key=lambda x: x[0])
         days_left = (expiry - as_of).days
         if days_left < 0:
-            add(c, "報價效期", expiry, "已過期", f"報價 v{q['version']} 已過期", "聯繫客戶確認意向，必要時重新報價並送核")
+            add(c, "報價效期", expiry, "已過期", f"{label} 已過期{note}", "聯繫客戶確認意向，必要時重新報價並送核")
         elif days_left == 0:
-            add(c, "報價效期", expiry, "今天到期", f"報價 v{q['version']} 今天到期", "今天聯繫客戶確認是否接受報價")
+            add(c, "報價效期", expiry, "今天到期", f"{label} 今天到期{note}", "今天聯繫客戶確認是否接受報價")
         elif days_left <= ind.quote_remind_days:
-            add(c, "報價效期", expiry, "即將到期", f"報價 v{q['version']} 剩 {days_left} 天", "提醒客戶效期並確認範圍")
+            add(c, "報價效期", expiry, "即將到期", f"{label} 剩 {days_left} 天{note}", "提醒客戶效期並確認範圍")
+
+    # D07 歷史異常：保留原狀，建立修正待辦
+    for h in conn.execute("SELECT h.*, c.case_no, c.company_name, c.owner FROM history_quotes h JOIN cases c ON c.id=h.case_id"
+                          " WHERE h.tenant_id=? AND h.anomaly IS NOT NULL AND h.fixed_on IS NULL", (tenant_id,)):
+        add(h, "歷史異常", h["sent_on"] or "", "待修正", f"{h['quote_no']}：{h['anomaly']}",
+            "保留歷史原狀；補送核或註記處理方式")
 
     for c in conn.execute("SELECT * FROM cases WHERE tenant_id=? AND stage != ?", (tenant_id, LOST)):
         if c["needs_review"]:
@@ -83,6 +98,13 @@ def weekly_report(conn, cfg: Config, tenant_id: int, start: date, end: date) -> 
         " FROM quotes q JOIN cases c ON c.id=q.case_id"
         " WHERE c.tenant_id=? AND q.status='已寄出' AND q.sent_on BETWEEN ? AND ? ORDER BY q.sent_on",
         (tenant_id, s, e))]
+    # D07 歷史寄送：與系統寄送分列；同案件同報價單號只計一次
+    sys_keys = {(r["case_no"], f"v{r['version']}") for r in sent}
+    hist = [dict(r) for r in conn.execute(
+        "SELECT c.case_no, c.company_name, h.quote_no, h.sent_on, h.quote_date_basis, h.price_ex_tax, h.price_incl_tax,"
+        " h.anomaly FROM history_quotes h JOIN cases c ON c.id=h.case_id"
+        " WHERE h.tenant_id=? AND h.sent_on BETWEEN ? AND ? ORDER BY h.sent_on", (tenant_id, s, e))]
+    hist = [h for h in hist if (h["case_no"], h["quote_no"]) not in sys_keys]
     stages = Counter(r["stage"] for r in conn.execute("SELECT stage FROM cases WHERE tenant_id=?", (tenant_id,)))
     todos = todo_items(conn, cfg, tenant_id, end)
     return {
@@ -91,6 +113,9 @@ def weekly_report(conn, cfg: Config, tenant_id: int, start: date, end: date) -> 
         "sent_quotes": sent, "sent_count": len(sent),
         "sent_ex_tax": sum(r["price_ex_tax"] for r in sent),
         "sent_incl_tax": sum(r["total_incl_tax"] for r in sent),
+        "hist_sent": hist, "hist_count": len(hist),
+        "hist_ex_tax": sum(h["price_ex_tax"] or 0 for h in hist),
+        "hist_missing_ex_tax": sum(1 for h in hist if h["price_ex_tax"] is None),
         "stages": {k: stages.get(k, 0) for k in STAGES + [LOST]},
         "pending_approvals": [t for t in todos if t["事件"] == "報價核准"],
         "todos": todos,
@@ -112,6 +137,11 @@ def render_report_html(r: dict) -> str:
            "首次接觸": x["first_contact_on"], "階段": x["stage"]} for x in r["new_cases"]]
     sq = [{"案號": x["case_no"], "客戶": x["company_name"], "版次": f"v{x['version']}", "寄出日": x["sent_on"],
            "未稅": f"{x['price_ex_tax']:,}", "含稅": f"{x['total_incl_tax']:,}"} for x in r["sent_quotes"]]
+    hq = [{"案號": x["case_no"], "客戶": x["company_name"], "報價單號": x["quote_no"], "寄出日": x["sent_on"],
+           "未稅": f"{x['price_ex_tax']:,}" if x["price_ex_tax"] is not None else "（未提供）",
+           "含稅": f"{x['price_incl_tax']:,}" if x["price_incl_tax"] is not None else "（未提供）",
+           "備註": "；".join(v for v in (x["anomaly"], "報價日以寄送日代入" if x["quote_date_basis"] == "以寄送日代入" else None) if v)}
+          for x in r.get("hist_sent", [])]
     return f"""<html><head><meta charset="utf-8"><title>{html.escape(r['tenant'])} 主管週報</title></head>
 <body style="font-family: sans-serif">
 <h1>{html.escape(r['tenant'])} 主管週報</h1>
@@ -120,6 +150,7 @@ def render_report_html(r: dict) -> str:
 <ul>
 <li>新進案件：{len(r['new_cases'])} 件</li>
 <li>已寄出報價：{r['sent_count']} 份，未稅合計 {r['sent_ex_tax']:,} 元，含稅合計 {r['sent_incl_tax']:,} 元</li>
+<li>歷史寄送（D07）：{r['hist_count']} 份，未稅合計 {r['hist_ex_tax']:,} 元{"（另有 " + str(r['hist_missing_ex_tax']) + " 份缺未稅金額）" if r['hist_missing_ex_tax'] else ""}，與系統寄送分列</li>
 <li>待核准報價：{len(r['pending_approvals'])} 份</li>
 <li>待辦事項：{len(r['todos'])} 筆</li>
 <li>目前各階段件數：{stage}</li>
@@ -127,6 +158,7 @@ def render_report_html(r: dict) -> str:
 <h2>新進案件</h2>{_table(nc)}
 {"<p>缺首次接觸日、待核對：" + html.escape("、".join(r['no_contact_date'])) + "</p>" if r['no_contact_date'] else ""}
 <h2>本週已寄出報價</h2>{_table(sq)}
+<h2>本週歷史寄送（D07，含異常）</h2>{_table(hq)}
 <h2>待辦（責任人、期限、原因、下一步）</h2>{_table(r['todos'])}
 <p style="color:#666">本報表由系統依事件紀錄自動產生，每個數字可在系統的案件清單與異動紀錄反查。</p>
 </body></html>"""

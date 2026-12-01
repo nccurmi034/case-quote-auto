@@ -12,7 +12,9 @@ from casemgr.auth import authenticate
 from casemgr.config import load_config, pending_items
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
+from casemgr.backup import make_backup
 from casemgr.costing import case_items
+from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.ingest import assign_source, ingest_file, unassigned_sources
 from casemgr.xlsx_config import export_industry, import_industry, validate_and_save
 from casemgr.documents import build_quote_docx, customer_quote_data
@@ -64,11 +66,14 @@ else:
 me = user
 ACTOR = user["name"] if user else "未登入使用者"
 PENDING = pending_items(CFG)
+if not load_mapping()["columns"].get("company"):
+    PENDING.append({"範圍": "三家共通", "項目": "D07 歷史追蹤表檔案、各欄位名稱與「核准」欄的填寫方式",
+                    "影響": "無法匯入歷史資料，週報不含歷史寄送與歷史異常"})
 if PENDING:
     st.sidebar.info(f"有 {len(PENDING)} 項設定待企業提供，詳見「設定管理」。")
 today = st.sidebar.date_input("基準日（可回放歷史日期）", value=date.today())
 page = st.sidebar.radio("功能", ["案件總覽", "素材匯入", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
-                                 "待辦與期限", "主管週報", "設定管理", "異動紀錄"])
+                                 "待辦與期限", "主管週報", "歷史匯入", "設定管理", "異動紀錄"])
 st.sidebar.caption(f"寄信模式：{MAIL.mode}" + {"dryrun": "（不實際寄出，存成 .eml）",
                                               "test": f"（一律改寄 {MAIL.test_to}）", "live": "（正式寄出）"}.get(MAIL.mode, ""))
 
@@ -401,11 +406,63 @@ elif page == "素材匯入":
                 st.error(str(e))
     st.caption("歸案後，到「需求確認與補件」或「新增來源」把信中的需求填成欄位候選值。")
 
+# ---------- 歷史匯入 ----------
+elif page == "歷史匯入":
+    st.header("D07 歷史追蹤表匯入")
+    st.caption("歷史紀錄保留原狀：已寄但未送核會標為歷史異常並列入修正待辦；只有寄送日時，報價日標示「以寄送日代入」；"
+               "同案件同報價單號只計一次，重複匯入不會重複計算。")
+    mapping = load_mapping()
+    up = st.file_uploader("上傳 D07（.xlsx）", type=["xlsx"])
+    if up is not None:
+        try:
+            sheet, header, rows = read_sheet(up.getvalue(), mapping.get("sheet"))
+            st.write(f"工作表「{sheet}」，{len(rows)} 列。請把每個系統欄位對照到 D07 的欄名（沒有就留空）：")
+            cols = {}
+            grid = st.columns(3)
+            for i, (k, label) in enumerate(HIST_FIELDS.items()):
+                cur = mapping["columns"].get(k)
+                opts = [""] + header
+                cols[k] = grid[i % 3].selectbox(label + ("（必填）" if k == "company" else ""), opts,
+                                                index=opts.index(cur) if cur in opts else 0, key=f"hm_{k}") or None
+            new_map = {"sheet": sheet, "columns": cols}
+            c1, c2 = st.columns(2)
+            if c1.button("儲存欄位對照"):
+                save_mapping(new_map); st.success("已儲存到 config/history_mapping.json")
+            if c2.button("匯入"):
+                stats = import_history(conn, TID, up.getvalue(), new_map, up.name, ACTOR)
+                st.success(f"讀取 {stats['rows']} 列：新建案件 {stats['cases_created']}、歷史報價 {stats['quotes']}"
+                           f"（重複 {stats['duplicates']}）、歷史異常 {stats['anomalies']}、追問 {stats['followups']}")
+                for err in stats["errors"]:
+                    st.warning(err)
+        except C.CaseError as e:
+            st.error(str(e))
+    hist = conn.execute("SELECT h.*, c.case_no, c.company_name FROM history_quotes h JOIN cases c ON c.id=h.case_id"
+                        " WHERE h.tenant_id=? ORDER BY h.sent_on DESC", (TID,)).fetchall()
+    if hist:
+        st.subheader("已匯入的歷史報價")
+        st.dataframe(pd.DataFrame([{"案號": h["case_no"], "客戶": h["company_name"], "報價單號": h["quote_no"],
+                                    "報價日": h["quote_date"], "口徑": h["quote_date_basis"], "寄送日": h["sent_on"],
+                                    "核准": h["approval"] or "", "未稅": h["price_ex_tax"], "異常": h["anomaly"] or "",
+                                    "已處理": h["fixed_on"] or ""} for h in hist]), hide_index=True, use_container_width=True)
+        for h in [x for x in hist if x["anomaly"] and not x["fixed_on"]]:
+            with st.expander(f"處理歷史異常：{h['quote_no']} {h['company_name']}"):
+                note = st.text_input("處理說明（原紀錄保留不改）", key=f"hf{h['id']}")
+                if st.button("標記已處理", key=f"hb{h['id']}"):
+                    try:
+                        mark_anomaly_fixed(conn, TID, h["id"], ACTOR, note); st.rerun()
+                    except C.CaseError as e:
+                        st.error(str(e))
+
 # ---------- 設定管理 ----------
 elif page == "設定管理":
     st.header("產業設定管理（XLSX）")
     st.caption("下載目前設定 → 在 Excel 修改欄位、參數、公式與算例 → 上傳。系統會檢查代碼、型別、率值、公式白名單與前後順序，"
                "並重跑已知算例，全部通過才生效；舊版自動備份到 config/industries/history/。")
+    db_path = os.environ.get("CASEMGR_DB", "data/casemgr.db")
+    if os.path.exists(db_path):
+        st.download_button("下載完整備份（資料庫＋設定）", make_backup(db_path),
+                           f"backup-{date.today():%Y%m%d}.zip", "application/zip")
+        st.caption("還原請關閉系統後執行：python scripts/backup.py restore <備份檔.zip>")
     st.subheader("待企業提供的設定")
     st.caption("以下是企劃書沒有提供的資料。系統不會自行填值，補齊前相關功能會被阻擋或只做最低限度檢查。")
     st.dataframe(pd.DataFrame(PENDING), hide_index=True, use_container_width=True)
