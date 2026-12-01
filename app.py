@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from casemgr import cases as C
+from casemgr.auth import authenticate
 from casemgr.config import load_config
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
@@ -35,8 +36,29 @@ tenants = [dict(r) for r in conn.execute("SELECT * FROM tenants ORDER BY id")]
 tenant = st.sidebar.selectbox("試用公司", tenants, format_func=lambda r: f"{r['name']}（{CFG.industries[r['industry']].name}）")
 TID = tenant["id"]
 staff = [dict(r) for r in conn.execute("SELECT name, role FROM staff WHERE tenant_id=? AND active=1", (TID,))]
-me = st.sidebar.selectbox("操作人員（試辦：由人員名單選擇）", staff, format_func=lambda r: f"{r['name']}／{r['role']}")
-ACTOR = me["name"] if me else "未指定"
+# ---------- PIN 登入：核准與寄送只認登入身分 ----------
+user = st.session_state.get("user")
+if user and user["tenant_id"] != TID:
+    st.session_state.pop("user"); user = None
+if user:
+    st.sidebar.success(f"已登入：{user['name']}／{user['role']}")
+    if st.sidebar.button("登出"):
+        C.log_event(conn, TID, None, "登出", user["name"]); conn.commit()
+        st.session_state.pop("user"); st.rerun()
+elif staff:
+    with st.sidebar.form("login"):
+        who = st.selectbox("人員", [s["name"] for s in staff])
+        pin = st.text_input("PIN", type="password")
+        if st.form_submit_button("登入"):
+            u = authenticate(conn, TID, who, pin)
+            if u:
+                st.session_state["user"] = u; st.rerun()
+            else:
+                st.error("登入失敗（人員或 PIN 不正確，或尚未設定 PIN）")
+else:
+    st.sidebar.warning("此公司的人員名單待提供，暫時無法登入與核准報價。請在 config/tenants.json 填入。")
+me = user
+ACTOR = user["name"] if user else "未登入使用者"
 today = st.sidebar.date_input("基準日（可回放歷史日期）", value=date.today())
 page = st.sidebar.radio("功能", ["案件總覽", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
                                  "待辦與期限", "主管週報", "異動紀錄"])
@@ -268,7 +290,10 @@ elif page == "報價試算":
 # ---------- 核准與寄送 ----------
 elif page == "核准與寄送":
     st.header("核准與寄送")
-    st.caption(f"目前操作人員：{ACTOR}（{me['role'] if me else ''}）。核准只認人員名單中在職且角色相符的人。")
+    if not user:
+        st.warning("核准與寄送需要先在左側以 PIN 登入。PIN 由管理者用 scripts/set_pin.py 設定。")
+        st.stop()
+    st.caption(f"目前登入：{user['name']}（{user['role']}）。核准只認登入身分，且須為人員名單中在職、角色相符的人。")
     qs = conn.execute("SELECT q.*, c.case_no, c.company_name FROM quotes q JOIN cases c ON c.id=q.case_id"
                       " WHERE c.tenant_id=? AND q.status != '作廢' ORDER BY q.id DESC", (TID,)).fetchall()
     if not qs:
@@ -339,6 +364,8 @@ elif page == "主管週報":
     b1, b2 = st.columns(2)
     b1.download_button("下載 HTML", html.encode("utf-8"), f"weekly-{start}_{end}.html", "text/html")
     if b2.button("寄給業務主管"):
+        if not user:
+            st.error("寄送週報需要先登入。"); st.stop()
         try:
             res = send_weekly_report(conn, CFG, MAIL, TID, start, end, ACTOR)
             st.info(f"寄送結果：{res['status']} {res.get('note') or res.get('error') or ''}")
