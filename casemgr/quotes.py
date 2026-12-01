@@ -3,7 +3,9 @@
 - 進入提案後才能建立報價版本；新版本會作廢舊的未寄出版本，改價後必須重新送核。
 - 所有報價需業務主管核准；觸及門檻時另需總經理加簽（先主管、後總經理）。
 - 核准身分只認試用公司人員名單中「在職且角色相符」的人，不認來信、暱稱或畫面自選身分。
-- 不可核准自己建立的報價（專案負責人決定加入，企劃書未明載）。
+- 不可核准自己建立的報價（專案負責人決定加入，題目素材未明載）。
+- 業務主管自己建立的報價，「業務主管」那一關暫時改由總經理核准（各公司只有一位業務主管；已列入待企業回覆事項）。
+- 報價單號依報價單範本：Q-客戶代碼-YYMMDD-流水二碼。
 """
 from __future__ import annotations
 
@@ -22,19 +24,26 @@ ROLE_ORDER = ["業務主管", "總經理"]
 
 def save_quote_version(conn, cfg: Config, tenant_id: int, case_id: int, q: QuoteResult,
                        quote_date: date, actor: str, included: Optional[list[str]] = None,
-                       excluded: Optional[list[str]] = None) -> int:
+                       excluded: Optional[list[str]] = None, item_notes: Optional[dict] = None) -> int:
     case = get_case(conn, tenant_id, case_id)
     if case["stage"] not in ("提案", "範圍確認", "議價"):
         raise CaseError("需求確認並進入提案階段後才能建立報價版本")
-    get_tenant(conn, tenant_id)
     roles = required_approvals(q.margin, q.total_incl_tax,
                                cfg.common.gm_margin_below, cfg.common.gm_total_incl_tax_at_least)
     ver = conn.execute("SELECT COALESCE(MAX(version),0)+1 AS v FROM quotes WHERE case_id=?",
                        (case_id,)).fetchone()["v"]
     conn.execute(f"UPDATE quotes SET status='作廢' WHERE case_id=? AND status IN ({','.join('?' * len(OPEN_STATUSES))})",
                  (case_id, *OPEN_STATUSES))
-    items = [{"code": i.code, "label": i.label, "amount": int(i.amount)} for i in q.items]
-    quote_no = f"Q-{case['case_no']}-v{ver}"
+    items = [{"code": i.code, "label": i.label, "amount": int(i.amount), "desc": (item_notes or {}).get(i.code, "")}
+             for i in q.items]
+    tenant = get_tenant(conn, tenant_id)
+    head = f"Q-{tenant['code'].upper()}-{quote_date:%y%m%d}-"
+    used = [r[0] for r in conn.execute(
+        "SELECT q.quote_no FROM quotes q JOIN cases c ON c.id=q.case_id WHERE c.tenant_id=? AND q.quote_no LIKE ?"
+        " UNION SELECT quote_no FROM history_quotes WHERE tenant_id=? AND quote_no LIKE ?",
+        (tenant_id, head + "%", tenant_id, head + "%"))]
+    seq = max([int(x[len(head):]) for x in used if x[len(head):].isdigit()] or [0]) + 1
+    quote_no = f"{head}{seq:02d}"
     cur = conn.execute(
         "INSERT INTO quotes (case_id, version, quote_no, quote_date, cost, mgmt_fee, suggested_ex_tax, floor_ex_tax,"
         " price_ex_tax, total_incl_tax, margin, items, required_roles, included, excluded, created_by)"
@@ -63,6 +72,17 @@ def _staff_role_ok(conn, tenant_id: int, name: str, role: str) -> bool:
                         (tenant_id, name, role)).fetchone() is not None
 
 
+def _creator_is_manager(conn, tenant_id: int, quote) -> bool:
+    return _staff_role_ok(conn, tenant_id, quote["created_by"], "業務主管")
+
+
+def approver_role_for(conn, tenant_id: int, quote, role: str) -> str:
+    """實際可核准這一關的職務。業務主管自建的報價，業務主管那一關暫由總經理核准。"""
+    if role == "業務主管" and _creator_is_manager(conn, tenant_id, quote):
+        return "總經理"
+    return role
+
+
 def pending_role(conn, quote) -> Optional[str]:
     """下一個需要核准的角色；全部完成回傳 None。"""
     done = {r["role"] for r in conn.execute("SELECT role FROM approvals WHERE quote_id=? AND decision='核准'",
@@ -83,8 +103,10 @@ def approve_quote(conn, tenant_id: int, quote_id: int, approver: str, decision: 
         raise CaseError("此報價已完成所有核准")
     if approver == q["created_by"]:
         raise CaseError("不可核准自己建立的報價")
-    if not _staff_role_ok(conn, tenant_id, approver, role):
-        raise CaseError(f"{approver} 不是本公司在職的「{role}」，不可核准")
+    need = approver_role_for(conn, tenant_id, q, role)
+    if not _staff_role_ok(conn, tenant_id, approver, need):
+        extra = "（業務主管自建的報價，這一關暫由總經理核准）" if need != role else ""
+        raise CaseError(f"{approver} 不是本公司在職的「{need}」，不可核准{extra}")
     if decision not in ("核准", "退回"):
         raise CaseError("決定只能是核准或退回")
     if decision == "退回" and not note.strip():
@@ -117,8 +139,8 @@ def sendable_problems(conn, tenant_id: int, quote_id: int) -> list[str]:
         a = appr.get(role)
         if a is None or a["decision"] != "核准":
             problems.append(f"缺少「{role}」核准")
-        elif not _staff_role_ok(conn, tenant_id, a["approver"], role):
-            problems.append(f"核准人 {a['approver']} 已不是在職的「{role}」")
+        elif not _staff_role_ok(conn, tenant_id, a["approver"], approver_role_for(conn, tenant_id, q, role)):
+            problems.append(f"核准人 {a['approver']} 已不是在職的「{approver_role_for(conn, tenant_id, q, role)}」")
     if not case["contact_email"]:
         problems.append("案件沒有登記信箱")
     if case["stage"] == "未成交":

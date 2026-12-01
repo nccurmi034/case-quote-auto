@@ -3,6 +3,9 @@
 - 電子報、自動回覆（含休假回覆）隔離，不建案。
 - 轉寄信取出原寄件人、原發送時間與原文計算指紋，同一封信被反覆轉寄只計一次。
 - 依寄件人信箱對到既有案件；對不到的放在「待歸案」，由業務指定或建立案件。
+- 文字檔的來源類型與日期從檔名與內容讀（筆記_<業務>_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」），
+  相對日期要以發言日推算，不能用匯入當天（逐字稿 [02:08]）。
+- 可直接上傳題目的素材 zip；只匯入資料夾名稱與目前試用公司相同的檔案。
 """
 from __future__ import annotations
 
@@ -88,6 +91,27 @@ def parse_eml(content: bytes) -> dict:
     return out
 
 
+_REC_DATE = re.compile(r"錄音日期\s*[:：]\s*(\d{4})-(\d{1,2})-(\d{1,2})")
+
+
+def text_meta(filename: str, text: str, base: date) -> tuple[Optional[str], Optional[date]]:
+    """從文字檔檔名與內容判斷來源類型與日期。年份取不晚於基準日的那一年。"""
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    kind = "錄音逐字稿" if name.startswith("錄音") else ("業務筆記" if name.startswith("筆記") else None)
+    m = _REC_DATE.search(text or "")
+    if m:
+        return kind or "錄音逐字稿", date(*map(int, m.groups()))
+    mm = re.search(r"_(\d{2})(\d{2})(?:_\d{4})?\.(txt|md)$", name)
+    if not mm:
+        return kind, None
+    mo, d = int(mm.group(1)), int(mm.group(2))
+    try:
+        dt = date(base.year, mo, d)
+    except ValueError:
+        return kind, None
+    return kind, dt if dt <= base else date(base.year - 1, mo, d)
+
+
 def _case_by_email(conn, tenant_id: int, email: str):
     if not email:
         return None
@@ -96,7 +120,8 @@ def _case_by_email(conn, tenant_id: int, email: str):
 
 
 def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes, actor: str,
-                text_kind: str = "業務筆記", text_date: Optional[date] = None) -> dict:
+                text_kind: Optional[str] = None, text_date: Optional[date] = None,
+                base_date: Optional[date] = None) -> dict:
     """匯入一個檔案，回傳 {"檔案", "結果", "案件", "來源ID"}。"""
     res = {"檔案": filename, "結果": "", "案件": "", "來源ID": None}
     if filename.lower().endswith(".eml"):
@@ -109,7 +134,7 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         orig = m["forwarded"] or {"sender": m["sender"], "sent_at": m["sent_at"], "body": m["body"]}
         case = _case_by_email(conn, tenant_id, orig["sender"]) or _case_by_email(conn, tenant_id, m["sender"])
         sid, dup = register_source(conn, tenant_id, case["id"] if case else None, "客戶來信",
-                                   m["received_on"] or text_date or date.today(), m["body"], ref=filename,
+                                   m["received_on"] or text_date or base_date or date.today(), m["body"], ref=filename,
                                    sender=orig["sender"], sent_at=orig["sent_at"], body_for_fingerprint=orig["body"],
                                    suspicious_patterns=cfg.common.suspicious_patterns)
         res["來源ID"] = sid
@@ -121,11 +146,46 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         return res
     if filename.lower().endswith((".txt", ".md")):
         text = content.decode("utf-8-sig", errors="replace")
-        sid, dup = register_source(conn, tenant_id, None, text_kind, text_date or date.today(), text, ref=filename)
-        res.update({"來源ID": sid, "結果": "重複檔案，只計一次" if dup else "待歸案"})
+        kind, said_on = text_meta(filename, text, base_date or date.today())
+        kind = text_kind or kind or "業務筆記"
+        said_on = text_date or said_on
+        if said_on is None:
+            res["結果"] = "無法從檔名或內容判斷日期，請在畫面指定日期後再匯入"
+            return res
+        sid, dup = register_source(conn, tenant_id, None, kind, said_on, text, ref=filename)
+        res.update({"來源ID": sid, "結果": ("重複檔案，只計一次" if dup else "待歸案") + f"（{kind}，{said_on}）"})
         return res
     res["結果"] = "不支援的檔案格式（請用 .eml、.txt）"
     return res
+
+
+def ingest_zip(conn, cfg: Config, tenant_id: int, content: bytes, actor: str,
+               base_date: Optional[date] = None) -> list[dict]:
+    """匯入題目素材 zip。資料夾以試用公司命名時，只匯入目前公司的檔案。"""
+    import io
+    import zipfile
+    from .cases import get_tenant
+
+    tenant = get_tenant(conn, tenant_id)
+    others = {t["name"] for t in cfg.tenants} - {tenant["name"]}
+    out = []
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        for info in z.infolist():
+            name = info.filename
+            if not info.flag_bits & 0x800:
+                try:
+                    name = name.encode("cp437").decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+            parts = [p for p in name.split("/") if p]
+            if info.is_dir() or not parts or parts[-1].startswith((".", "__")) or "__MACOSX" in parts:
+                continue
+            if any(p in others for p in parts[:-1]):
+                continue
+            if not parts[-1].lower().endswith((".eml", ".txt", ".md")):
+                continue
+            out.append(ingest_file(conn, cfg, tenant_id, "/".join(parts), z.read(info), actor, base_date=base_date))
+    return out
 
 
 def unassigned_sources(conn, tenant_id: int) -> list:

@@ -150,7 +150,7 @@ def render_report_html(r: dict) -> str:
 <ul>
 <li>新進案件：{len(r['new_cases'])} 件</li>
 <li>已寄出報價：{r['sent_count']} 份，未稅合計 {r['sent_ex_tax']:,} 元，含稅合計 {r['sent_incl_tax']:,} 元</li>
-<li>歷史寄送（D07）：{r['hist_count']} 份，未稅合計 {r['hist_ex_tax']:,} 元{"（另有 " + str(r['hist_missing_ex_tax']) + " 份缺未稅金額）" if r['hist_missing_ex_tax'] else ""}，與系統寄送分列</li>
+<li>歷史寄送（案件追蹤表）：{r['hist_count']} 份，未稅合計 {r['hist_ex_tax']:,} 元{"（另有 " + str(r['hist_missing_ex_tax']) + " 份缺未稅金額）" if r['hist_missing_ex_tax'] else ""}，與系統寄送分列</li>
 <li>待核准報價：{len(r['pending_approvals'])} 份</li>
 <li>待辦事項：{len(r['todos'])} 筆</li>
 <li>目前各階段件數：{stage}</li>
@@ -158,7 +158,7 @@ def render_report_html(r: dict) -> str:
 <h2>新進案件</h2>{_table(nc)}
 {"<p>缺首次接觸日、待核對：" + html.escape("、".join(r['no_contact_date'])) + "</p>" if r['no_contact_date'] else ""}
 <h2>本週已寄出報價</h2>{_table(sq)}
-<h2>本週歷史寄送（D07，含異常）</h2>{_table(hq)}
+<h2>本週歷史寄送（案件追蹤表，含異常）</h2>{_table(hq)}
 <h2>待辦（責任人、期限、原因、下一步）</h2>{_table(r['todos'])}
 <p style="color:#666">本報表由系統依事件紀錄自動產生，每個數字可在系統的案件清單與異動紀錄反查。</p>
 </body></html>"""

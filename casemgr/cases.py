@@ -129,9 +129,13 @@ def find_or_create_case(conn, tenant_id: int, company: str, contact_email: Optio
         needs_review, note = True, "沒有登記信箱，先給暫存案號並改走電話待辦"
 
     tenant = get_tenant(conn, tenant_id)
-    n = conn.execute("SELECT COUNT(*) AS c FROM cases WHERE tenant_id=?", (tenant_id,)).fetchone()["c"] + 1
+    # 案號格式同案件追蹤表：客戶代碼-YYMM-流水三碼（例 LY-2610-001）；沒有登記信箱先給暫存案號 TMP-
     prefix = "TMP" if email is None else tenant["code"].upper()
-    case_no = f"{prefix}-{contact_on:%y%m}-{n:03d}"
+    head = f"{prefix}-{contact_on:%y%m}-"
+    nos = [r["case_no"] for r in conn.execute("SELECT case_no FROM cases WHERE tenant_id=? AND case_no LIKE ?",
+                                              (tenant_id, head + "%"))]
+    n = max([int(x[len(head):]) for x in nos if x[len(head):].isdigit()] or [0]) + 1
+    case_no = f"{head}{n:03d}"
     cur = conn.execute(
         "INSERT INTO cases (tenant_id, case_no, company_name, company_norm, contact_email, needs_review,"
         " review_note, first_contact_on) VALUES (?,?,?,?,?,?,?,?)",
@@ -233,6 +237,9 @@ def field_views(conn, cfg: Config, tenant_id: int, case_id: int) -> list[FieldVi
             v.status, v.confirmed = "已確認", json.loads(req["value"])
         elif f.code == "contact_email" and case["contact_email"]:
             v.status, v.confirmed, v.note = "已確認", case["contact_email"], "歸案時的登記信箱"
+        elif f.code == "client_company" and not cands:
+            v.status, v.suggested = "建議值", case["company_name"]
+            v.note = "歸案時的公司名稱，請確認是否為客戶公司全名"
         elif cands:
             top = cands[0]
             v.suggested, v.suggested_candidate_id = top["value"], top["id"]
@@ -301,6 +308,15 @@ def missing_items(conn, cfg: Config, tenant_id: int, case_id: int) -> list[dict]
     return out
 
 
+def lead_status(conn, cfg: Config, tenant_id: int, case_id: int) -> tuple[str, list[str]]:
+    """逐字稿 [03:13]：窗口、預計啟動日、預算三樣都有才算「線索」，少一樣或設定檔必填沒填就是「待補資料」。"""
+    tenant = get_tenant(conn, tenant_id)
+    lead_codes = {f.code for f in cfg.lead_fields(tenant["industry"])}
+    miss = missing_items(conn, cfg, tenant_id, case_id)
+    lead_miss = [m["label"] for m in miss if m["code"] in lead_codes]
+    return ("待補資料" if miss else "線索"), lead_miss
+
+
 def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> dict:
     """渲染補件信。沒有登記信箱時不寄信，改列電話待辦。"""
     case = get_case(conn, tenant_id, case_id)
@@ -320,8 +336,10 @@ def advance_stage(conn, cfg: Config, tenant_id: int, case_id: int, to_stage: str
                   reason: str = "") -> None:
     case = get_case(conn, tenant_id, case_id)
     cur = case["stage"]
-    if cur in (LOST, STAGES[-1]):
-        raise CaseError(f"案件已是「{cur}」，不可再異動")
+    if cur == LOST:
+        raise CaseError("案件已結為未成交，不可再異動")
+    if cur == STAGES[-1] and to_stage != LOST:
+        raise CaseError("案件已簽約，只能結為未成交")
     if to_stage == LOST:
         if not reason.strip():
             raise CaseError("結為未成交需填寫原因")

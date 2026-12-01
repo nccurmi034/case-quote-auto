@@ -8,12 +8,31 @@ from .formula import FormulaError, evaluate
 from .pricing import PricingError, calculate_quote, to_yuan
 
 
-def compute_items(ind, values: Mapping[str, Any]) -> tuple[dict, list[tuple[str, str, Decimal]]]:
-    """回傳（衍生值, 計價項目）。未確認的欄位視為空值，公式用到空值即阻擋試算。"""
-    env: dict[str, Any] = {f.code: None for f in ind.fields}
-    env.update({k: None for k in ("contact", "contact_email", "start_date", "budget")})
+def _env(ind, values: Mapping[str, Any]) -> dict[str, Any]:
+    """需求單的值＋試算參數。是否型欄位：是＝1、否＝0（試算說明 §4）；
+    設定檔「說明」寫「未提及填 X」的欄位，未確認時用 X。"""
+    env: dict[str, Any] = {}
+    for f in ind.fields:
+        v = values.get(f.code)
+        if v is None or v == "":
+            v = Decimal(f.default) if f.default is not None else None
+        elif f.type == "bool" or isinstance(v, bool):
+            v = Decimal(1) if v in (True, 1, "1", "是", "true", "True") else Decimal(0)
+        env[f.code] = v
+    for k, v in values.items():
+        env.setdefault(k, v)
     env.update({k: Decimal(v) for k, v in ind.params.items()})
-    env.update({k: v for k, v in values.items() if v is not None})
+    from .formula import names
+    for _c, _l, f in tuple(ind.derived) + tuple(ind.pricing_items):
+        for n in names(f):          # 共用欄位（舊版 JSON 設定）未確認時也視為空值
+            env.setdefault(n, None)
+    return env
+
+
+def compute_items(ind, values: Mapping[str, Any]) -> tuple[dict, list[tuple[str, str, Decimal]]]:
+    """回傳（衍生值, 計價項目）。衍生計算與計價項目由上而下計算，後面可引用前面的代碼（試算說明 §2、§4）；
+    每個項目四捨五入到元後才供後面引用與加總。未確認的欄位視為空值，公式用到空值即阻擋試算。"""
+    env = _env(ind, values)
     derived = {}
     try:
         for code, _label, formula in ind.derived:
@@ -23,10 +42,62 @@ def compute_items(ind, values: Mapping[str, Any]) -> tuple[dict, list[tuple[str,
             v = evaluate(formula, env)
             if isinstance(v, bool) or not isinstance(v, Decimal):
                 raise FormulaError(f"計價項目 {label} 的結果不是金額：{v}")
-            items.append((code, label, to_yuan(v)))
+            env[code] = to_yuan(v)
+            items.append((code, label, env[code]))
     except FormulaError as exc:
         raise PricingError(f"依設定計算失敗：{exc}") from exc
     return derived, items
+
+
+def _fmt(v: Any, unit: str = "") -> str:
+    if isinstance(v, bool):
+        return "是" if v else "否"
+    if isinstance(v, Decimal):
+        v = int(v) if v == v.to_integral_value() else v.normalize()
+    return f"{v}{(' ' + unit) if unit else ''}"
+
+
+def item_descriptions(ind, values: Mapping[str, Any], derived: Mapping[str, Any]) -> dict[str, str]:
+    """報價單「數量與說明」：列出每個計價項目公式用到的需求欄位與衍生值（不列單價、成本等內部參數）。"""
+    from .formula import names
+    fdefs = {f.code: f for f in ind.fields}
+    dlabels = {c: l for c, l, _ in ind.derived}
+    env = _env(ind, values)
+    out = {}
+    for code, _label, formula in ind.pricing_items:
+        parts = []
+        for n in sorted(names(formula), key=formula.find):
+            if n in dlabels and "係數" not in dlabels[n] and n in derived:
+                parts.append(f"{dlabels[n].split('（')[0]} {_fmt(derived[n])}")
+            elif n in fdefs and fdefs[n].type != "bool" and env.get(n) is not None:
+                parts.append(f"{fdefs[n].label} {_fmt(env[n], fdefs[n].unit)}")
+        out[code] = "、".join(parts)
+    return out
+
+
+def compute_scope(ind, values: Mapping[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """依「範圍項目」分頁列出報價包含／不包含（逐字稿 [04:31]）。
+    條件用到尚未確認的欄位時無法判斷，放在第三個清單（待確認），不自行假設。"""
+    env = _env(ind, values)
+    for code, _label, formula in ind.derived + ind.pricing_items:
+        try:
+            v = evaluate(formula, env)
+            env[code] = to_yuan(v) if isinstance(v, Decimal) and (code, _label, formula) in ind.pricing_items else v
+        except FormulaError:
+            env[code] = None
+    included, excluded, undecided = [], [], []
+    for s in ind.scope_items:
+        try:
+            ok = bool(evaluate(s["condition"], env))
+        except FormulaError:
+            undecided.append(s["label"])
+            continue
+        result = s["if_true"] if ok else s["if_false"]
+        if result == "包含":
+            included.append(s["label"])
+        elif result == "不包含":
+            excluded.append(s["label"])
+    return included, excluded, undecided
 
 
 def run_regression(ind) -> list[str]:
@@ -66,3 +137,9 @@ def case_items(conn, cfg, tenant_id: int, case_id: int):
     if not ind.pricing_items:
         raise PricingError(f"{ind.name} 設定沒有計價項目公式")
     return compute_items(ind, confirmed_values(conn, cfg, tenant_id, case_id))
+
+
+def case_scope(conn, cfg, tenant_id: int, case_id: int) -> tuple[list[str], list[str], list[str]]:
+    from .cases import get_tenant
+    ind = cfg.industries[get_tenant(conn, tenant_id)["industry"]]
+    return compute_scope(ind, confirmed_values(conn, cfg, tenant_id, case_id))
