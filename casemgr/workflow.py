@@ -56,8 +56,8 @@ def send_followup(conn, cfg: Config, settings: MailSettings, tenant_id: int, cas
     letter = render_followup_letter(conn, cfg, tenant_id, case_id)
     if letter["phone_todo"]:
         raise CaseError("沒有登記信箱，不可寄信，請改走電話待辦")
-    if not letter["items"]:
-        raise CaseError("沒有待補資料，不需寄補件信")
+    if not letter["items"] and not letter["confirms"]:
+        raise CaseError("沒有待補或待客戶確認的資料，不需寄補件信")
     case = get_case(conn, tenant_id, case_id)
     r = send_mail(conn, settings, tenant_id=tenant_id, case_id=case_id, send_type="補件",
                   doc_version=sent_on.isoformat(), to=[letter["to"]],

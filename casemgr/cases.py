@@ -317,17 +317,33 @@ def lead_status(conn, cfg: Config, tenant_id: int, case_id: int) -> tuple[str, l
     return ("待補資料" if miss else "線索"), lead_miss
 
 
+def _show(v: Any) -> str:
+    if isinstance(v, bool):
+        return "是" if v else "否"
+    return str(v)
+
+
 def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> dict:
-    """渲染補件信。沒有登記信箱時不寄信，改列電話待辦。"""
+    """渲染補件信：一封列齊缺漏（逐字稿 [03:06]），另請客戶確認「大概」的約略值（[02:16]）。
+    沒有登記信箱時不寄信，改列電話待辦。"""
     case = get_case(conn, tenant_id, case_id)
     tenant = get_tenant(conn, tenant_id)
     items = [m for m in missing_items(conn, cfg, tenant_id, case_id) if m["status"] == "待補"]
-    lines = "\n".join(f"  {i}. {m['label']}" for i, m in enumerate(items, 1))
-    body = (f"{case['company_name']} 您好：\n\n感謝您與{tenant['name']}洽詢。為了提供準確報價，"
-            f"煩請協助一次提供以下資料：\n{lines}\n\n如有任何問題請直接回覆本信。\n\n{tenant['name']} 業務團隊")
-    return {"to": case["contact_email"], "cc": case["owner"], "can_send": bool(case["contact_email"]) and bool(items),
+    confirms = [{"code": v.field.code, "label": v.field.label, "value": v.suggested}
+                for v in field_views(conn, cfg, tenant_id, case_id)
+                if v.status in ("建議值", "衝突") and v.candidates and v.candidates[0]["approximate"]]
+    parts = [f"{case['company_name']} 您好：\n\n感謝您與{tenant['name']}洽詢。為了提供準確報價，"]
+    if items:
+        parts.append("煩請協助一次提供以下資料：\n" + "\n".join(f"  {i}. {m['label']}" for i, m in enumerate(items, 1)))
+    if confirms:
+        parts.append(("另外，" if items else "煩請協助") + "確認以下先前提到的約略數字或日期：\n" +
+                     "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}（約）" for i, c in enumerate(confirms, 1)))
+    parts.append(f"如有任何問題請直接回覆本信。\n\n{tenant['name']} 業務團隊")
+    body = parts[0] + "\n\n".join(parts[1:])
+    return {"to": case["contact_email"], "cc": case["owner"],
+            "can_send": bool(case["contact_email"]) and bool(items or confirms),
             "phone_todo": not case["contact_email"], "subject": f"[{case['case_no']}] 報價資料補充請求",
-            "body": body, "items": items}
+            "body": body, "items": items, "confirms": confirms}
 
 
 # ---------- 階段推進 ----------
