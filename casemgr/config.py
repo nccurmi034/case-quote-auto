@@ -39,6 +39,7 @@ class CommonConfig:
     gm_margin_below: Decimal
     gm_total_incl_tax_at_least: Decimal
     lead_fields: tuple[FieldDef, ...]
+    suspicious_patterns: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -97,6 +98,7 @@ def load_config(config_dir: Path = CONFIG_DIR) -> Config:
         gm_margin_below=Decimal(c["approval"]["gm_margin_below"]),
         gm_total_incl_tax_at_least=Decimal(c["approval"]["gm_total_incl_tax_at_least"]),
         lead_fields=tuple(_field(f) for f in c["lead_fields"]),
+        suspicious_patterns=tuple((p["pattern"], p["reason"]) for p in c.get("suspicious_patterns", [])),
     )
     cfg = Config(common=common)
     for p in sorted((config_dir / "industries").glob("*.json")):

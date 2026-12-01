@@ -8,6 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from casemgr import cases as C  # noqa: E402
 from casemgr.config import load_config  # noqa: E402
 from casemgr.db import connect  # noqa: E402
+from casemgr.pricing import calculate_quote  # noqa: E402
+from casemgr.quotes import save_quote_version  # noqa: E402
 
 D = date.fromisoformat
 
@@ -25,7 +27,8 @@ def main(db_path: str = "data/casemgr.db") -> None:
         r = C.find_or_create_case(conn, t[tenant], company, email, D(on), "示範匯入")
         for kind, day, ref, body, fields in sources:
             sid, dup = C.register_source(conn, t[tenant], r.case_id, kind, D(day), body, ref=ref,
-                                         sender=email or "", sent_at=day)
+                                         sender=email or "", sent_at=day,
+                                         suspicious_patterns=cfg.common.suspicious_patterns)
             if dup:
                 continue
             for code, value, quote, approx in fields:
@@ -67,6 +70,20 @@ def main(db_path: str = "data/casemgr.db") -> None:
             ("completion_date", "2026-12-20", "12/20 前完工", False)]),
         ("業務筆記", "2026-10-07", "M06", "完工 12/10", [("completion_date", "2026-12-10", "12/10 完工", False)]),
     ])
+    # 拓岳建設：資料已確認、進入提案並建立一份待核准報價（預算低於底價示範）
+    tid = t["nixi"]
+    cid = case("nixi", "拓岳建設", "event@tuoyue.example", "2026-10-09", [
+        ("客戶來信", "2026-10-09", "M25", "整天進場，預算 6 萬", [("budget", 60000, "預算 6 萬", False)])])
+    C.resolve_review(conn, tid, cid, "示範匯入", owner="業務B")
+    for f, v in {"contact": "張經理", "start_date": "2026-11-10", "budget": 60000, "event_date": "2026-11-21",
+                 "attendees": 200, "venue": "台中", "service_items": ["舞台", "場佈"], "setup_halfdays": 2}.items():
+        C.confirm_field(conn, cfg, tid, cid, f, v, "業務B", "示範資料")
+    C.advance_stage(conn, cfg, tid, cid, "提案", "業務B")
+    ind = cfg.industries["event"]
+    q = calculate_quote([("stage", "舞台搭設", 32000), ("deco", "場地佈置", 18550)],
+                        ind.mgmt_fee_rate, ind.target_margin, ind.min_margin, cfg.common.tax_rate)
+    save_quote_version(conn, cfg, tid, cid, q, D("2026-10-12"), "業務B", ["舞台搭設", "場地佈置", "兩個半天進場"],
+                       ["燈光", "音響"])
     conn.close()
     print(f"已建立示範資料：{p}")
 

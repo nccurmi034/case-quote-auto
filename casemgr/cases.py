@@ -54,8 +54,8 @@ def seed_tenants(conn: sqlite3.Connection, cfg: Config) -> None:
                      (t["code"], t["name"], t["industry"]))
         tid = conn.execute("SELECT id FROM tenants WHERE code=?", (t["code"],)).fetchone()["id"]
         for s in t.get("staff", []):
-            conn.execute("INSERT OR IGNORE INTO staff (tenant_id, name, role) VALUES (?,?,?)",
-                         (tid, s["name"], s["role"]))
+            conn.execute("INSERT OR IGNORE INTO staff (tenant_id, name, role, email) VALUES (?,?,?,?)",
+                         (tid, s["name"], s["role"], s.get("email")))
     conn.commit()
 
 
@@ -140,20 +140,30 @@ def find_or_create_case(conn, tenant_id: int, company: str, contact_email: Optio
     return MatchResult(cur.lastrowid, True, needs_review, note)
 
 
+def detect_suspicious(body: str, patterns) -> list[str]:
+    """R08：來信只當資料。折扣、略過核准、索取他案資料、換收件人等指令不執行，標記可疑。"""
+    text = unicodedata.normalize("NFKC", body or "")
+    return [reason for pat, reason in patterns if re.search(pat, text, flags=re.I)]
+
+
 def register_source(conn, tenant_id: int, case_id: Optional[int], kind: str, received_on: date,
                     body: str, ref: str = "", sender: str = "", sent_at: str = "",
-                    message_id: str = "") -> tuple[int, bool]:
+                    message_id: str = "", suspicious_patterns=()) -> tuple[int, bool]:
     """保存來源證據。重複轉寄仍保存一份紀錄，但標記 duplicate_of，只計一次。"""
     if kind not in SOURCE_PRIORITY:
         raise CaseError(f"來源類型不合法：{kind}")
     fp = fingerprint(body, sender, sent_at, message_id)
     first = conn.execute("SELECT id FROM sources WHERE tenant_id=? AND fingerprint=? AND duplicate_of IS NULL",
                          (tenant_id, fp)).fetchone()
+    flags = detect_suspicious(body, suspicious_patterns) if kind == "客戶來信" else []
     cur = conn.execute(
-        "INSERT INTO sources (tenant_id, case_id, kind, ref, received_on, fingerprint, duplicate_of, body)"
-        " VALUES (?,?,?,?,?,?,?,?)",
-        (tenant_id, case_id, kind, ref, received_on.isoformat(), fp, first["id"] if first else None, body),
+        "INSERT INTO sources (tenant_id, case_id, kind, ref, received_on, fingerprint, duplicate_of, body,"
+        " suspicious, suspicious_reason) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (tenant_id, case_id, kind, ref, received_on.isoformat(), fp, first["id"] if first else None, body,
+         int(bool(flags)), "、".join(flags) or None),
     )
+    if flags and first is None:
+        log_event(conn, tenant_id, case_id, "可疑來信", "系統", ref=ref, reasons=flags)
     conn.commit()
     return cur.lastrowid, first is not None
 
@@ -339,6 +349,28 @@ def resolve_review(conn, tenant_id: int, case_id: int, actor: str, owner: str = 
 
 
 # ---------- 追問 ----------
+
+def clear_suspicious(conn, tenant_id: int, source_id: int, actor: str, note: str) -> None:
+    """業務查核後解除可疑標記（指令本身仍不執行，只表示已處理）。"""
+    if not note.strip():
+        raise CaseError("請填寫查核說明")
+    row = conn.execute("SELECT case_id FROM sources WHERE id=? AND tenant_id=?", (source_id, tenant_id)).fetchone()
+    if row is None:
+        raise CaseError("找不到來源")
+    conn.execute("UPDATE sources SET suspicious=0 WHERE id=?", (source_id,))
+    log_event(conn, tenant_id, row["case_id"], "可疑來信已查核", actor, source_id=source_id, note=note)
+    conn.commit()
+
+
+def resolve_followup(conn, tenant_id: int, case_id: int, replied_on: date, actor: str, note: str = "") -> int:
+    """只有實質回覆才消除待追問；休假自動回覆不算。"""
+    get_case(conn, tenant_id, case_id)
+    n = conn.execute("UPDATE followups SET resolved_on=? WHERE case_id=? AND resolved_on IS NULL",
+                     (replied_on.isoformat(), case_id)).rowcount
+    log_event(conn, tenant_id, case_id, "客戶實質回覆", actor, replied_on=replied_on, note=note)
+    conn.commit()
+    return n
+
 
 def record_followup(conn, cfg: Config, tenant_id: int, case_id: int, sent_on: date, actor: str) -> date:
     tenant = get_tenant(conn, tenant_id)
