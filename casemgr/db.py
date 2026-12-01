@@ -120,6 +120,24 @@ CREATE TABLE IF NOT EXISTS outbox (
     actor TEXT NOT NULL,
     at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS history_quotes (
+    id INTEGER PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    quote_no TEXT,
+    quote_date TEXT,
+    quote_date_basis TEXT,         -- 報價日 / 以寄送日代入
+    sent_on TEXT,
+    approval TEXT,                 -- D07 核准欄原值
+    approved INTEGER,              -- 1 有核准紀錄 / 0 無
+    price_ex_tax INTEGER,
+    price_incl_tax INTEGER,
+    anomaly TEXT,                  -- 例如：已寄但未送核
+    fixed_on TEXT,                 -- 異常已修正（保留原狀，只記錄處理）
+    source_file TEXT,
+    source_row INTEGER,
+    UNIQUE (case_id, quote_no)
+);
 CREATE TABLE IF NOT EXISTS followups (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id),
