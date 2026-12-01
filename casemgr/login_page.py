@@ -20,7 +20,7 @@ def _go(view: str) -> None:
 
 def render(conn, tenants: list[dict], admin_hash: Optional[str]) -> None:
     """未登入時的整個畫面。"""
-    view = st.session_state.get(_VIEW, "login")
+    view = st.session_state.get(_VIEW, "home")
     _, middle, _ = st.columns([1, 2, 1])
     with middle:
         st.title("業務案件管理")
@@ -31,12 +31,27 @@ def render(conn, tenants: list[dict], admin_hash: Optional[str]) -> None:
             _register(conn, tenants)
         elif view == "admin":
             _admin(conn, admin_hash)
-        else:
+        elif view == "login":
             _login(conn, tenants)
+        else:
+            _home()
+
+
+def _home() -> None:
+    employee, admin = st.columns(2)
+    with employee.container(border=True):
+        st.subheader("試用企業同仁")
+        st.write("處理案件、製作與核准報價。")
+        st.button("員工登入", type="primary", on_click=_go, args=("login",))
+        st.button("申請員工帳號", on_click=_go, args=("register",))
+    with admin.container(border=True):
+        st.subheader("千早數位集團")
+        st.write("開通、拒絕或停用試用企業的員工帳號。")
+        st.button("管理者登入", on_click=_go, args=("admin",))
 
 
 def _login(conn, tenants: list[dict]) -> None:
-    st.subheader("登入")
+    st.subheader("員工登入")
     with st.form("login"):
         username = st.text_input("帳號")
         password = st.text_input("密碼", type="password")
@@ -51,45 +66,42 @@ def _login(conn, tenants: list[dict]) -> None:
             st.rerun()
         except CaseError as e:
             st.error(str(e))
-    st.write("還沒有帳號？")
-    st.button("註冊新帳號", on_click=_go, args=("register",))
-    st.divider()
-    st.caption("忘記密碼：請系統管理者停用原帳號後重新註冊。")
-    st.button("系統管理者：開通帳號", on_click=_go, args=("admin",))
+    st.caption("忘記密碼？請聯絡千早數位管理者，協助你重新申請帳號。")
+    st.button("返回入口", on_click=_go, args=("home",))
 
 
 def _register(conn, tenants: list[dict]) -> None:
-    st.subheader("註冊新帳號")
-    st.caption("限公司人員名單上的在職人員。送出後需由系統管理者開通才能登入，職務依人員名單決定。")
+    st.subheader("申請員工帳號")
+    st.caption("請填寫公司登記的姓名。千早數位管理者確認並開通後，即可使用員工帳號登入。")
     if not tenants:
         st.warning("目前沒有試用公司。")
     else:
-        tenant = st.selectbox("公司", tenants, format_func=lambda t: t["name"], key="reg_tenant")
-        names = [r["name"] for r in conn.execute(
-            "SELECT name FROM staff WHERE tenant_id=? AND active=1 ORDER BY id", (tenant["id"],))]
-        if not names:
+        companies = {tenant["id"]: tenant["name"] for tenant in tenants}
+        tenant_id = st.selectbox("公司", list(companies), format_func=companies.__getitem__, key="reg_tenant")
+        has_staff = conn.execute(
+            "SELECT 1 FROM staff WHERE tenant_id=? AND active=1 LIMIT 1", (tenant_id,)).fetchone()
+        if not has_staff:
             st.warning("此公司的人員名單待提供，暫時無法註冊。請系統管理者在「試用客戶設定.xlsx」的「人員」分頁填入。")
         else:
             with st.form("register"):
-                name = st.selectbox("姓名（人員名單）", names, index=None, placeholder="請選擇你的姓名",
-                                    key=f"reg_name_{tenant['id']}")
+                name = st.text_input("姓名", key=f"reg_name_{tenant_id}").strip()
                 username = st.text_input("帳號", help="3 到 32 個字元：英文字母、數字、底線、點或減號；不分大小寫")
                 password = st.text_input("密碼", type="password", help=f"至少 {A.MIN_PASSWORD_LEN} 個字元")
                 again = st.text_input("再輸入一次密碼", type="password")
-                submitted = st.form_submit_button("送出註冊申請", type="primary")
+                submitted = st.form_submit_button("送出開通申請", type="primary")
             if submitted:
                 try:
                     if not name:
-                        raise CaseError("請選擇你的姓名")
+                        raise CaseError("請輸入你的姓名")
                     if password != again:
                         raise CaseError("兩次輸入的密碼不一致")
-                    A.register(conn, tenant["id"], name, username, password)
-                    st.session_state[_FLASH] = "已送出註冊申請。系統管理者開通後即可登入。"
+                    A.register(conn, tenant_id, name, username, password)
+                    st.session_state[_FLASH] = "開通申請已送出。請等千早數位管理者開通後，再使用員工帳號登入。"
                     st.session_state[_VIEW] = "login"
                     st.rerun()
                 except CaseError as e:
                     st.error(str(e))
-    st.button("返回登入", on_click=_go, args=("login",))
+    st.button("返回入口", on_click=_go, args=("home",))
 
 
 def admin_gate(conn, admin_hash: Optional[str]) -> bool:
@@ -115,10 +127,12 @@ def admin_gate(conn, admin_hash: Optional[str]) -> bool:
 
 
 def _admin(conn, admin_hash: Optional[str]) -> None:
-    st.subheader("帳號開通（系統管理者）")
+    st.subheader("千早數位管理者")
     if admin_gate(conn, admin_hash):
+        st.button("登出管理者", on_click=_go, args=("home",))
         _account_list(conn)
-    st.button("返回登入", on_click=_go, args=("login",))
+    else:
+        st.button("返回入口", on_click=_go, args=("home",))
 
 
 def _account_list(conn) -> None:
