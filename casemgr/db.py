@@ -93,6 +93,33 @@ CREATE TABLE IF NOT EXISTS quotes (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (case_id, version)
 );
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY,
+    quote_id INTEGER NOT NULL REFERENCES quotes(id),
+    role TEXT NOT NULL,            -- 業務主管 / 總經理
+    approver TEXT NOT NULL,
+    decision TEXT NOT NULL,        -- 核准 / 退回
+    note TEXT,
+    at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (quote_id, role)
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id),
+    case_id INTEGER REFERENCES cases(id),  -- 週報為 NULL
+    dedup_key TEXT UNIQUE NOT NULL,        -- 租戶|案件|類型|版本，重跑不重寄
+    send_type TEXT NOT NULL,       -- 報價 / 補件 / 週報
+    doc_version TEXT NOT NULL,     -- 報價版次或補件信日期
+    to_addr TEXT NOT NULL,
+    cc_addr TEXT,
+    delivered_to TEXT,             -- 測試模式實際投遞地址
+    subject TEXT NOT NULL,
+    attachment_sha256 TEXT,
+    status TEXT NOT NULL,          -- 寄送中 / 已寄出 / 失敗 / 結果不明
+    error TEXT,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS followups (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id),
@@ -113,6 +140,23 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
+# 舊資料庫補欄位（CREATE TABLE IF NOT EXISTS 不會新增欄位）
+MIGRATIONS = {
+    "quotes": {"quote_no": "TEXT", "included": "TEXT", "excluded": "TEXT", "sent_on": "TEXT"},
+    "staff": {"email": "TEXT"},
+    "sources": {"suspicious": "INTEGER NOT NULL DEFAULT 0", "suspicious_reason": "TEXT"},
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, decl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    conn.commit()
+
+
 def connect(path: str | Path = "data/casemgr.db") -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -120,4 +164,5 @@ def connect(path: str | Path = "data/casemgr.db") -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn

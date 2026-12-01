@@ -1,7 +1,7 @@
 """業務案件管理與報價自動化：第一步驟 Streamlit 介面。執行：streamlit run app.py"""
 import json
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -10,8 +10,11 @@ from casemgr import cases as C
 from casemgr.config import load_config
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
-from casemgr.quotes import save_quote_version
-from casemgr.workdays import followup_status
+from casemgr.documents import build_quote_docx, customer_quote_data
+from casemgr.mailer import MailSettings
+from casemgr.quotes import approve_quote, pending_role, save_quote_version, sendable_problems
+from casemgr.report import render_report_html, send_weekly_report, todo_items, weekly_report
+from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
 st.set_page_config(page_title="業務案件管理", layout="wide")
 CFG = load_config()
@@ -25,6 +28,7 @@ def get_conn():
 
 
 conn = get_conn()
+MAIL = MailSettings.from_env()
 
 # ---------- 側邊欄：身分與試用公司 ----------
 tenants = [dict(r) for r in conn.execute("SELECT * FROM tenants ORDER BY id")]
@@ -34,8 +38,10 @@ staff = [dict(r) for r in conn.execute("SELECT name, role FROM staff WHERE tenan
 me = st.sidebar.selectbox("操作人員（試辦：由人員名單選擇）", staff, format_func=lambda r: f"{r['name']}／{r['role']}")
 ACTOR = me["name"] if me else "未指定"
 today = st.sidebar.date_input("基準日（可回放歷史日期）", value=date.today())
-page = st.sidebar.radio("功能", ["案件總覽", "新增來源", "需求確認與補件", "報價試算", "待辦與期限", "異動紀錄"])
-st.sidebar.caption("第一步驟 MVP。核准、寄信與週報於下一步驟實作。")
+page = st.sidebar.radio("功能", ["案件總覽", "新增來源", "需求確認與補件", "報價試算", "核准與寄送",
+                                 "待辦與期限", "主管週報", "異動紀錄"])
+st.sidebar.caption(f"寄信模式：{MAIL.mode}" + {"dryrun": "（不實際寄出，存成 .eml）",
+                                              "test": f"（一律改寄 {MAIL.test_to}）", "live": "（正式寄出）"}.get(MAIL.mode, ""))
 
 
 def case_picker(key):
@@ -108,7 +114,11 @@ elif page == "新增來源":
                 st.error("請填客戶公司"); st.stop()
             m = C.find_or_create_case(conn, TID, company, email, said_on, ACTOR)
             sid, dup = C.register_source(conn, TID, m.case_id, kind, said_on, body, ref=ref, sender=email,
-                                         sent_at=said_on.isoformat())
+                                         sent_at=said_on.isoformat(),
+                                         suspicious_patterns=CFG.common.suspicious_patterns)
+            flag = conn.execute("SELECT suspicious_reason FROM sources WHERE id=?", (sid,)).fetchone()[0]
+            if flag:
+                st.error(f"可疑來信（{flag}）：信中指令不會執行，已列入待辦，請向登記窗口電話核實。")
             if dup:
                 st.warning("這份來源與既有來源相同（重複轉寄），已保存紀錄但只計一次。")
             else:
@@ -172,9 +182,33 @@ elif page == "需求確認與補件":
         st.text(f"收件：{letter['to']}　副本：{letter['cc'] or '（負責業務）'}\n主旨：{letter['subject']}")
         st.text_area("內容", letter["body"], height=220)
         sent_on = st.date_input("補件信寄出日", value=today)
-        if st.button("記錄已寄出（試辦：實際寄信於下一步驟串接 SMTP）"):
-            due = C.record_followup(conn, CFG, TID, case["id"], sent_on, ACTOR)
-            st.success(f"已記錄，追問期限 {due}")
+        if st.button("寄出補件信"):
+            try:
+                r = send_followup(conn, CFG, MAIL, TID, case["id"], sent_on, ACTOR)
+                if r["status"] == "已寄出":
+                    st.success(f"已寄出（投遞：{', '.join(r['delivered_to'])}），追問期限 {r['due_on']}")
+                elif r["status"] == "已寄過":
+                    st.info(r["note"])
+                else:
+                    st.error(f"寄送{r['status']}：{r['error']}")
+            except C.CaseError as e:
+                st.error(str(e))
+    if conn.execute("SELECT 1 FROM followups WHERE case_id=? AND resolved_on IS NULL", (case["id"],)).fetchone():
+        st.caption("此案有待追問的補件信。收到客戶實質回覆（不含休假自動回覆）後請標記：")
+        if st.button("客戶已實質回覆"):
+            C.resolve_followup(conn, TID, case["id"], today, ACTOR); st.rerun()
+
+    sus = conn.execute("SELECT * FROM sources WHERE case_id=? AND tenant_id=? AND suspicious=1", (case["id"], TID)).fetchall()
+    if sus:
+        st.subheader("可疑來信")
+        for srow in sus:
+            st.error(f"{srow['received_on']} {srow['ref'] or ''}：{srow['suspicious_reason']}\n\n{srow['body']}")
+            note = st.text_input("查核說明（例如：已電話向登記窗口確認）", key=f"sus{srow['id']}")
+            if st.button("標記已查核", key=f"susb{srow['id']}"):
+                try:
+                    C.clear_suspicious(conn, TID, srow["id"], ACTOR, note); st.rerun()
+                except C.CaseError as e:
+                    st.error(str(e))
 
     st.subheader("階段推進")
     st.write(f"目前階段：**{case['stage']}**")
@@ -212,9 +246,15 @@ elif page == "報價試算":
         if budget:
             label, diff = budget_position(budget, q)
             (st.error if label == "預算低於底價" else st.info)(f"{label}：差額 {diff:,} 元")
+        c3, c4 = st.columns(2)
+        inc = c3.text_area("報價包含（每行一項，會寫入客戶報價單）")
+        exc = c4.text_area("報價不包含（每行一項，例如：燈光、音響）")
         if st.button("建立報價版本"):
             try:
-                save_quote_version(conn, CFG, TID, case["id"], q, today, ACTOR); st.success("已建立，狀態：待送核")
+                save_quote_version(conn, CFG, TID, case["id"], q, today, ACTOR,
+                                   [x.strip() for x in inc.splitlines() if x.strip()],
+                                   [x.strip() for x in exc.splitlines() if x.strip()])
+                st.success("已建立，狀態：待送核。請到「核准與寄送」送主管核准。")
             except C.CaseError as e:
                 st.error(str(e))
     except PricingError as e:
@@ -225,23 +265,85 @@ elif page == "報價試算":
         st.subheader("報價版本")
         st.dataframe(pd.DataFrame([dict(r) for r in qs]), hide_index=True, use_container_width=True)
 
+# ---------- 核准與寄送 ----------
+elif page == "核准與寄送":
+    st.header("核准與寄送")
+    st.caption(f"目前操作人員：{ACTOR}（{me['role'] if me else ''}）。核准只認人員名單中在職且角色相符的人。")
+    qs = conn.execute("SELECT q.*, c.case_no, c.company_name FROM quotes q JOIN cases c ON c.id=q.case_id"
+                      " WHERE c.tenant_id=? AND q.status != '作廢' ORDER BY q.id DESC", (TID,)).fetchall()
+    if not qs:
+        st.info("目前沒有報價版本。")
+    for q in qs:
+        roles = "、".join(json.loads(q["required_roles"]))
+        with st.expander(f"{q['quote_no'] or ''}　{q['company_name']}　未稅 {q['price_ex_tax']:,}　[{q['status']}]",
+                         expanded=q["status"] in ("待送核", "待加簽", "已核准")):
+            st.write(f"毛利率 {float(q['margin']):.2%}，底價 {q['floor_ex_tax']:,}，含稅 {q['total_incl_tax']:,}，需核准：{roles}")
+            appr = conn.execute("SELECT role, approver, decision, note, at FROM approvals WHERE quote_id=?", (q["id"],)).fetchall()
+            if appr:
+                st.table(pd.DataFrame([dict(a) for a in appr]))
+            if q["status"] in ("待送核", "待加簽"):
+                st.write(f"等待：**{pending_role(conn, q)}**")
+                note = st.text_input("意見（退回必填）", key=f"an{q['id']}")
+                a1, a2 = st.columns(2)
+                for col, dec in ((a1, "核准"), (a2, "退回")):
+                    if col.button(dec, key=f"a{dec}{q['id']}"):
+                        try:
+                            approve_quote(conn, TID, q["id"], ACTOR, dec, note); st.rerun()
+                        except C.CaseError as e:
+                            st.error(str(e))
+            try:
+                data = customer_quote_data(conn, CFG, TID, q["id"])
+                st.download_button("下載客戶報價單 DOCX", build_quote_docx(data), f"{data['quote_no']}.docx",
+                                   key=f"dl{q['id']}")
+            except Exception as e:  # noqa: BLE001
+                st.warning(f"無法產生報價單：{e}")
+            if q["status"] == "已核准":
+                probs = sendable_problems(conn, TID, q["id"])
+                if probs:
+                    st.error("寄送前檢查未通過：" + "；".join(probs))
+                elif st.button("寄出報價", key=f"s{q['id']}"):
+                    try:
+                        r = send_quote(conn, CFG, MAIL, TID, q["id"], today, ACTOR)
+                        (st.success if r["status"] in ("已寄出", "已寄過") else st.error)(f"寄送結果：{r['status']} {r.get('error') or ''}")
+                    except C.CaseError as e:
+                        st.error(str(e))
+    st.subheader("寄送紀錄")
+    ob = conn.execute("SELECT o.id, o.at, c.case_no, o.send_type, o.doc_version, o.to_addr, o.delivered_to, o.status, o.error"
+                      " FROM outbox o LEFT JOIN cases c ON c.id=o.case_id WHERE o.tenant_id=? ORDER BY o.id DESC", (TID,)).fetchall()
+    if ob:
+        st.dataframe(pd.DataFrame([dict(r) for r in ob]), hide_index=True, use_container_width=True)
+    for o in [r for r in ob if r["status"] in ("結果不明", "寄送中")]:
+        with st.expander(f"人工核對寄送 #{o['id']}（{o['send_type']} {o['doc_version']}）"):
+            note = st.text_input("核對說明", key=f"un{o['id']}")
+            b1, b2 = st.columns(2)
+            if b1.button("確認對方已收到", key=f"uy{o['id']}"):
+                resolve_uncertain(conn, CFG, TID, o["id"], True, today, ACTOR, note); st.rerun()
+            if b2.button("確認未送達（可重寄）", key=f"un2{o['id']}"):
+                resolve_uncertain(conn, CFG, TID, o["id"], False, today, ACTOR, note); st.rerun()
+
 # ---------- 待辦與期限 ----------
 elif page == "待辦與期限":
     st.header(f"待辦與期限（基準日 {today}）")
-    ind = CFG.industries[tenant["industry"]]
-    rows = conn.execute("SELECT f.*, c.case_no, c.company_name, c.owner FROM followups f JOIN cases c ON c.id=f.case_id"
-                        " WHERE c.tenant_id=? AND f.resolved_on IS NULL", (TID,)).fetchall()
-    todo = []
-    for r in rows:
-        due, status = followup_status(date.fromisoformat(r["sent_on"]), ind.followup_workdays, today, CFG.common.holidays)
-        if status != "未到期":
-            todo.append({"案號": r["case_no"], "客戶": r["company_name"], "責任人": r["owner"] or "未指定",
-                         "事件": "補件追問", "期限": due, "狀態": status, "下一步": "電話或再次來信追問缺漏資料"})
-    for r in conn.execute("SELECT * FROM cases WHERE tenant_id=? AND (needs_review=1 OR contact_email IS NULL)", (TID,)):
-        todo.append({"案號": r["case_no"], "客戶": r["company_name"], "責任人": r["owner"] or "未指定",
-                     "事件": "人工核對" if r["needs_review"] else "電話待辦", "期限": "", "狀態": "待處理",
-                     "下一步": r["review_note"] or "以電話補齊資料"})
+    todo = todo_items(conn, CFG, TID, today)
     st.dataframe(pd.DataFrame(todo), hide_index=True, use_container_width=True) if todo else st.success("目前沒有待辦。")
+
+# ---------- 主管週報 ----------
+elif page == "主管週報":
+    st.header("主管週報")
+    c1, c2 = st.columns(2)
+    start = c1.date_input("統計起日", value=today - timedelta(days=6))
+    end = c2.date_input("統計迄日（含當日）", value=today)
+    r = weekly_report(conn, CFG, TID, start, end)
+    html = render_report_html(r)
+    st.components.v1.html(html, height=700, scrolling=True)
+    b1, b2 = st.columns(2)
+    b1.download_button("下載 HTML", html.encode("utf-8"), f"weekly-{start}_{end}.html", "text/html")
+    if b2.button("寄給業務主管"):
+        try:
+            res = send_weekly_report(conn, CFG, MAIL, TID, start, end, ACTOR)
+            st.info(f"寄送結果：{res['status']} {res.get('note') or res.get('error') or ''}")
+        except C.CaseError as e:
+            st.error(str(e))
 
 # ---------- 異動紀錄 ----------
 else:
