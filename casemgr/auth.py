@@ -46,6 +46,12 @@ def set_pin(conn: sqlite3.Connection, tenant_id: int, name: str, pin: str, actor
     conn.commit()
 
 
+def login_enabled(conn: sqlite3.Connection, tenant_id: int) -> bool:
+    """此公司是否已有可登入的人員（在職且已設定 PIN）。"""
+    return conn.execute("SELECT 1 FROM staff WHERE tenant_id=? AND active=1 AND pin_hash IS NOT NULL",
+                        (tenant_id,)).fetchone() is not None
+
+
 def authenticate(conn: sqlite3.Connection, tenant_id: int, name: str, pin: str) -> Optional[dict]:
     """成功回傳 {id, tenant_id, name, role}；失敗回傳 None（不區分帳號不存在或 PIN 錯誤）。"""
     row = conn.execute("SELECT id, tenant_id, name, role, pin_hash FROM staff"

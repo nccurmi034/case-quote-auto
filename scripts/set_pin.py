@@ -1,7 +1,7 @@
 """設定或重設人員登入 PIN（以雜湊保存，不存明碼）。
 
 用法：python scripts/set_pin.py <試用公司代碼> <人員姓名> [資料庫路徑]
-例如：python scripts/set_pin.py nixi 王小明
+例如：python scripts/set_pin.py NX <人員姓名>（公司代碼以 config/試用客戶設定.xlsx 為準）
 PIN 以隱藏輸入方式讀取，不會留在命令列紀錄中。
 """
 import getpass

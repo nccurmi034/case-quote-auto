@@ -1,4 +1,4 @@
-"""業務案件管理與報價自動化：第一步驟 Streamlit 介面。執行：streamlit run app.py"""
+"""業務案件管理與報價自動化：Streamlit 介面（含 PIN 登入）。執行：streamlit run app.py"""
 import json
 import os
 from datetime import date, timedelta
@@ -7,8 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from casemgr import auth as A
 from casemgr import cases as C
-from casemgr.auth import authenticate
 from casemgr.config import CONFIG_DIR, load_config, pending_items
 from casemgr.db import connect
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
@@ -19,7 +19,8 @@ from casemgr.ingest import assign_source, ingest_file, ingest_zip, unassigned_so
 from casemgr.xlsx_config import validate_and_save
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import MailSettings
-from casemgr.quotes import approve_quote, pending_role, save_quote_version, sendable_problems
+from casemgr.quotes import (approve_quote, approver_role_for, pending_for, pending_role, save_quote_version,
+                            sendable_problems)
 from casemgr.report import render_report_html, send_weekly_report, todo_items, weekly_report
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
@@ -43,30 +44,39 @@ tenants = sorted([dict(r) for r in conn.execute("SELECT * FROM tenants") if r["c
                  key=lambda r: _codes.index(r["code"]))
 tenant = st.sidebar.selectbox("試用公司", tenants, format_func=lambda r: f"{r['name']}（{CFG.industries[r['industry']].name}）")
 TID = tenant["id"]
-staff = [dict(r) for r in conn.execute("SELECT name, role FROM staff WHERE tenant_id=? AND active=1", (TID,))]
-# ---------- PIN 登入：核准與寄送只認登入身分 ----------
-user = st.session_state.get("user")
-if user and user["tenant_id"] != TID:
-    st.session_state.pop("user"); user = None
-if user:
-    st.sidebar.success(f"已登入：{user['name']}／{user['role']}")
+# 身分以 PIN 登入為準，綁定試用公司；切換公司即登出。
+# 尚無可登入人員（名單待提供或未設 PIN）時以訪客模式整理資料，核准、寄送與改設定一律停用。
+me = st.session_state.get("user")
+if me and me["tenant_id"] != TID:
+    st.session_state.pop("user"); me = None
+GUEST = False
+if not me:
+    if A.login_enabled(conn, TID):
+        names = [r["name"] for r in conn.execute(
+            "SELECT name FROM staff WHERE tenant_id=? AND active=1 AND pin_hash IS NOT NULL ORDER BY id", (TID,))]
+        with st.sidebar.form("login"):
+            name = st.selectbox("人員", names)
+            pin = st.text_input("PIN", type="password")
+            if st.form_submit_button("登入"):
+                u = A.authenticate(conn, TID, name, pin)
+                if u:
+                    st.session_state["user"] = u; st.rerun()
+                st.error("人員或 PIN 錯誤")
+        st.info("請先在左側登入。")
+        st.stop()
+    GUEST = True
+    st.sidebar.warning("此公司尚無可登入的人員（名單待提供，或尚未以 scripts/set_pin.py 設定 PIN）。"
+                       "目前為訪客模式：可整理資料，但不能核准、寄送或修改設定。")
+ACTOR = "訪客" if GUEST else me["name"]
+if not GUEST:
+    st.sidebar.success(f"已登入：{me['name']}／{me['role']}")
     if st.sidebar.button("登出"):
-        C.log_event(conn, TID, None, "登出", user["name"]); conn.commit()
+        C.log_event(conn, TID, None, "登出", me["name"]); conn.commit()
         st.session_state.pop("user"); st.rerun()
-elif staff:
-    with st.sidebar.form("login"):
-        who = st.selectbox("人員", [s["name"] for s in staff])
-        pin = st.text_input("PIN", type="password")
-        if st.form_submit_button("登入"):
-            u = authenticate(conn, TID, who, pin)
-            if u:
-                st.session_state["user"] = u; st.rerun()
-            else:
-                st.error("登入失敗（人員或 PIN 不正確，或尚未設定 PIN）")
-else:
-    st.sidebar.warning("此公司沒有人員名單，暫時無法登入與核准報價。請在 config/試用客戶設定.xlsx 的「人員」分頁填入。")
-me = user
-ACTOR = user["name"] if user else "未登入使用者"
+    n_mine = len(pending_for(conn, TID, me["name"]))
+    if n_mine:
+        st.sidebar.info(f"有 {n_mine} 份報價等你簽核，請到「核准與寄送」。")
+LOCKED = "訪客模式不可操作，請先登入"
 PENDING = pending_items(CFG)
 if PENDING:
     st.sidebar.info(f"有 {len(PENDING)} 項待提供事項，詳見「設定管理」。")
@@ -216,7 +226,7 @@ elif page == "需求確認與補件":
         st.text(f"收件：{letter['to']}　副本：{letter['cc'] or '（負責業務）'}\n主旨：{letter['subject']}")
         st.text_area("內容", letter["body"], height=220)
         sent_on = st.date_input("補件信寄出日", value=today)
-        if st.button("寄出補件信"):
+        if st.button("寄出補件信", disabled=GUEST, help=LOCKED if GUEST else None):
             try:
                 r = send_followup(conn, CFG, MAIL, TID, case["id"], sent_on, ACTOR)
                 if r["status"] == "已寄出":
@@ -325,10 +335,9 @@ elif page == "報價試算":
 # ---------- 核准與寄送 ----------
 elif page == "核准與寄送":
     st.header("核准與寄送")
-    if not user:
-        st.warning("核准與寄送需要先在左側以 PIN 登入。PIN 由管理者用 scripts/set_pin.py 設定。")
-        st.stop()
-    st.caption(f"目前登入：{user['name']}（{user['role']}）。核准只認登入身分，且須為人員名單中在職、角色相符的人。")
+    st.caption(("訪客模式：只能檢視。" if GUEST else f"以 {me['name']}／{me['role']} 身分操作。")
+               + "核准只認登入者在人員名單中的在職角色，且不可核准自己建立的報價。")
+    mine = set() if GUEST else {p["id"] for p in pending_for(conn, TID, me["name"])}
     qs = conn.execute("SELECT q.*, c.case_no, c.company_name FROM quotes q JOIN cases c ON c.id=q.case_id"
                       " WHERE c.tenant_id=? AND q.status != '作廢' ORDER BY q.id DESC", (TID,)).fetchall()
     if not qs:
@@ -342,15 +351,20 @@ elif page == "核准與寄送":
             if appr:
                 st.table(pd.DataFrame([dict(a) for a in appr]))
             if q["status"] in ("待送核", "待加簽"):
-                st.write(f"等待：**{pending_role(conn, q)}**")
-                note = st.text_input("意見（退回必填）", key=f"an{q['id']}")
-                a1, a2 = st.columns(2)
-                for col, dec in ((a1, "核准"), (a2, "退回")):
-                    if col.button(dec, key=f"a{dec}{q['id']}"):
-                        try:
-                            approve_quote(conn, TID, q["id"], ACTOR, dec, note); st.rerun()
-                        except C.CaseError as e:
-                            st.error(str(e))
+                stage = pending_role(conn, q)
+                need = approver_role_for(conn, TID, q, stage)
+                st.write(f"等待：**{need}**" + (f"（業務主管自建的報價，「{stage}」這一關由{need}核准）" if need != stage else ""))
+                if q["id"] not in mine:
+                    st.caption("目前不是輪到你簽核" + ("（自己建立的報價需由他人核准）" if q["created_by"] == ACTOR else "") + "。")
+                else:
+                    note = st.text_input("意見（退回必填）", key=f"an{q['id']}")
+                    a1, a2 = st.columns(2)
+                    for col, dec in ((a1, "核准"), (a2, "退回")):
+                        if col.button(dec, key=f"a{dec}{q['id']}"):
+                            try:
+                                approve_quote(conn, TID, q["id"], ACTOR, dec, note); st.rerun()
+                            except C.CaseError as e:
+                                st.error(str(e))
             try:
                 data = customer_quote_data(conn, CFG, TID, q["id"])
                 st.download_button("下載客戶報價單 DOCX", build_quote_docx(data), f"{data['quote_no']}.docx",
@@ -361,7 +375,7 @@ elif page == "核准與寄送":
                 probs = sendable_problems(conn, TID, q["id"])
                 if probs:
                     st.error("寄送前檢查未通過：" + "；".join(probs))
-                elif st.button("寄出報價", key=f"s{q['id']}"):
+                elif st.button("寄出報價", key=f"s{q['id']}", disabled=GUEST, help=LOCKED if GUEST else None):
                     try:
                         r = send_quote(conn, CFG, MAIL, TID, q["id"], today, ACTOR)
                         (st.success if r["status"] in ("已寄出", "已寄過") else st.error)(f"寄送結果：{r['status']} {r.get('error') or ''}")
@@ -376,9 +390,9 @@ elif page == "核准與寄送":
         with st.expander(f"人工核對寄送 #{o['id']}（{o['send_type']} {o['doc_version']}）"):
             note = st.text_input("核對說明", key=f"un{o['id']}")
             b1, b2 = st.columns(2)
-            if b1.button("確認對方已收到", key=f"uy{o['id']}"):
+            if b1.button("確認對方已收到", key=f"uy{o['id']}", disabled=GUEST):
                 resolve_uncertain(conn, CFG, TID, o["id"], True, today, ACTOR, note); st.rerun()
-            if b2.button("確認未送達（可重寄）", key=f"un2{o['id']}"):
+            if b2.button("確認未送達（可重寄）", key=f"un2{o['id']}", disabled=GUEST):
                 resolve_uncertain(conn, CFG, TID, o["id"], False, today, ACTOR, note); st.rerun()
 
 # ---------- 素材匯入 ----------
@@ -444,7 +458,7 @@ elif page == "歷史匯入":
                                                 index=opts.index(cur) if cur in opts else 0, key=f"hm_{k}") or None
             new_map = {"sheet": sheet, "columns": cols}
             c1, c2 = st.columns(2)
-            if c1.button("儲存欄位對照"):
+            if c1.button("儲存欄位對照", disabled=GUEST, help=LOCKED if GUEST else None):
                 save_mapping(new_map); st.success("已儲存到 config/history_mapping.json")
             if c2.button("匯入"):
                 stats = import_history(conn, TID, up.getvalue(), new_map, up.name, ACTOR,
@@ -479,7 +493,9 @@ elif page == "設定管理":
                "上傳新的或修改後的設定檔時，會檢查代碼、型別、率值、公式白名單與前後順序，並重跑試算說明的已知算例，"
                "全部通過才生效；舊版自動備份到 config/industries/history/。換產業只換設定檔，不改程式。")
     db_path = os.environ.get("CASEMGR_DB", "data/casemgr.db")
-    if os.path.exists(db_path):
+    if GUEST:
+        st.caption("完整備份含三家試用公司的資料，需登入後才能下載。")
+    elif os.path.exists(db_path):
         st.download_button("下載完整備份（資料庫＋設定）", make_backup(db_path),
                            f"backup-{date.today():%Y%m%d}.zip", "application/zip")
         st.caption("還原請關閉系統後執行：python scripts/backup.py restore <備份檔.zip>")
@@ -510,7 +526,7 @@ elif page == "設定管理":
     up = st.file_uploader("上傳產業設定檔（產業設定_<產業>.xlsx）", type=["xlsx"])
     if up is not None:
         try:
-            if st.button(f"檢查並套用「{up.name}」"):
+            if st.button(f"檢查並套用「{up.name}」", disabled=GUEST, help=LOCKED if GUEST else None):
                 cfg_dir = Path(os.environ["CASEMGR_CONFIG"]) if os.environ.get("CASEMGR_CONFIG") else CONFIG_DIR
                 new, path = validate_and_save(up.getvalue(), up.name, cfg_dir)
                 C.log_event(conn, TID, None, "更新產業設定", ACTOR, industry=new.code, file=up.name)
@@ -536,9 +552,7 @@ elif page == "主管週報":
     st.components.v1.html(html, height=700, scrolling=True)
     b1, b2 = st.columns(2)
     b1.download_button("下載 HTML", html.encode("utf-8"), f"weekly-{start}_{end}.html", "text/html")
-    if b2.button("寄給業務主管"):
-        if not user:
-            st.error("寄送週報需要先登入。"); st.stop()
+    if b2.button("寄給業務主管", disabled=GUEST, help=LOCKED if GUEST else None):
         try:
             res = send_weekly_report(conn, CFG, MAIL, TID, start, end, ACTOR)
             st.info(f"寄送結果：{res['status']} {res.get('note') or res.get('error') or ''}")
