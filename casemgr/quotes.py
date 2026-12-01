@@ -3,6 +3,7 @@
 - 進入提案後才能建立報價版本；新版本會作廢舊的未寄出版本，改價後必須重新送核。
 - 所有報價需業務主管核准；觸及門檻時另需總經理加簽（先主管、後總經理）。
 - 核准身分只認試用公司人員名單中「在職且角色相符」的人，不認來信、暱稱或畫面自選身分。
+- 不可核准自己建立的報價（專案負責人決定加入，企劃書未明載）。
 """
 from __future__ import annotations
 
@@ -80,6 +81,8 @@ def approve_quote(conn, tenant_id: int, quote_id: int, approver: str, decision: 
     role = pending_role(conn, q)
     if role is None:
         raise CaseError("此報價已完成所有核准")
+    if approver == q["created_by"]:
+        raise CaseError("不可核准自己建立的報價")
     if not _staff_role_ok(conn, tenant_id, approver, role):
         raise CaseError(f"{approver} 不是本公司在職的「{role}」，不可核准")
     if decision not in ("核准", "退回"):
