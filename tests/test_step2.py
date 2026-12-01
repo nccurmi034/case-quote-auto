@@ -76,6 +76,14 @@ def test_rejects_unknown_or_other_tenant_approver(conn):
             approve_quote(conn, tid, qid, who)
 
 
+def test_cannot_approve_own_quote(conn):
+    tid, cid = proposal_case(conn)
+    q = calculate_quote([("stage", "舞台搭設", 50550)], "0.12", "0.30", "0.18")
+    qid = save_quote_version(conn, CFG, tid, cid, q, date(2026, 10, 9), "主管B")   # 主管自己建的報價
+    with pytest.raises(C.CaseError, match="自己建立"):
+        approve_quote(conn, tid, qid, "主管B")
+
+
 def test_reject_requires_reason_and_blocks_send(conn, mail):
     tid, cid = proposal_case(conn)
     qid = make_quote(conn, tid, cid)
