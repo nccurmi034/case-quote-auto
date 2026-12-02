@@ -9,6 +9,7 @@ import sqlite3
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from .config import Config, FieldDef
@@ -227,6 +228,14 @@ def _is_filled(value: Any, ftype: str) -> bool:
     return True
 
 
+def _default_value(f) -> Any:
+    try:
+        n = Decimal(f.default)
+    except InvalidOperation:
+        return f.default
+    return int(n) if n == n.to_integral_value() else float(n)
+
+
 def field_views(conn, cfg: Config, tenant_id: int, case_id: int) -> list[FieldView]:
     tenant = get_tenant(conn, tenant_id)
     case = get_case(conn, tenant_id, case_id)
@@ -259,6 +268,10 @@ def field_views(conn, cfg: Config, tenant_id: int, case_id: int) -> list[FieldVi
                 v.status = "建議值"
             if top["approximate"]:
                 v.note = (v.note + "；" if v.note else "") + "此值為約數"
+        elif f.default is not None:
+            # 設定檔「說明」寫「未提及填 X」：素材沒提到時依設定檔帶 X，仍待業務確認
+            v.status, v.suggested = "建議值", _default_value(f)
+            v.note = f"素材未提及，依設定檔「未提及填 {f.default}」"
         views.append(v)
     return views
 

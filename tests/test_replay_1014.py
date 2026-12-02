@@ -38,6 +38,13 @@ def test_replay_outputs(tmp_path, monkeypatch):
     assert len(list((out / "週報").glob("*.html"))) == 3
     wb = load_workbook(out / "新案整理結果_1014.xlsx")
     assert wb.sheetnames[0] == "總覽" and wb["總覽"].max_row == 13
+    # 只說「整間」沒寫坪數的不換算成總坪數，列為待客戶確認；沒提到的依設定檔「未提及填 0」
+    assert any("拆除坪數 整間" in x for x in cases["白日咖啡"]["approx"])
+    assert "水電坪數 整間" in cases["北辰牙醫診所"]["approx"] and "油漆坪數 整間" in cases["北辰牙醫診所"]["approx"]
+    assert "油漆坪數 整間" in cases["恆青聯合會計師事務所"]["approx"]
+    assert cases["白日咖啡"]["draft"].startswith("無法試算")
+    demo = [r for r in wb["木七空間設計"].iter_rows(values_only=True) if r[1] == "北辰牙醫診所" and r[2] == "拆除坪數"]
+    assert demo[0][4:6] == ("建議值", "0") and "未提及填 0" in demo[0][11]
     # 不替人確認：沒有任何欄位被標成已確認，也沒有報價
     import sqlite3
     conn = sqlite3.connect(out / "replay.db")
