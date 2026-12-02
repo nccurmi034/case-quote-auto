@@ -38,13 +38,19 @@ def test_replay_outputs(tmp_path, monkeypatch):
     assert len(list((out / "週報").glob("*.html"))) == 3
     wb = load_workbook(out / "新案整理結果_1014.xlsx")
     assert wb.sheetnames[0] == "總覽" and wb["總覽"].max_row == 13
-    # 只說「整間」沒寫坪數的不換算成總坪數，列為待客戶確認；沒提到的依設定檔「未提及填 0」
-    assert any("拆除坪數 整間（待確認實際坪數）" in x for x in cases["白日咖啡"]["approx"])
-    assert "水電坪數 整間（待確認實際坪數）" in cases["北辰牙醫診所"]["approx"] and "油漆坪數 整間（待確認實際坪數）" in cases["北辰牙醫診所"]["approx"]
-    assert "油漆坪數 整間（待確認實際坪數）" in cases["恆青聯合會計師事務所"]["approx"]
-    assert cases["白日咖啡"]["draft"].startswith("無法試算")
+    # 只說「整間」沒寫坪數的，以總坪數推算並標為約數（原句後註明），請客戶確認；沒提到的依設定檔「未提及填 0」
+    assert "拆除坪數 35" in cases["白日咖啡"]["approx"] and "水電坪數 35" in cases["白日咖啡"]["approx"]
+    assert "水電坪數 40" in cases["北辰牙醫診所"]["approx"] and "油漆坪數 40" in cases["北辰牙醫診所"]["approx"]
+    assert "油漆坪數 60" in cases["恆青聯合會計師事務所"]["approx"]
+    # 白日有了推算坪數就算得出（完工日取信件 12/20，工期 48 天不趕工）；算式與手算一致
+    assert cases["白日咖啡"]["draft"] == "954,433／842,147／1,002,155"
+    # 「農曆年前」不是日期：恆青算待補，補件信要客戶提供確切完工日，草稿仍無法試算
+    assert cases["恆青聯合會計師事務所"]["need"] == ["期望完工日"]
+    assert cases["恆青聯合會計師事務所"]["draft"].startswith("無法試算")
     letter = (out / "補件信" / "MQ-2610-003_白日咖啡.txt").read_text(encoding="utf-8")
-    assert "拆除坪數：整間（待確認實際坪數）\n" in letter and "木作坪數：20（約）" in letter
+    assert "拆除坪數：35（約）" in letter and "木作坪數：20（約）" in letter
+    letter = (out / "補件信" / "MQ-2610-004_恆青聯合會計師事務所.txt").read_text(encoding="utf-8")
+    assert "期望完工日" in letter.split("另外")[0]
     demo = [r for r in wb["木七空間設計"].iter_rows(values_only=True) if r[1] == "北辰牙醫診所" and r[2] == "拆除坪數"]
     assert demo[0][4:6] == ("建議值", "0") and "未提及填 0" in demo[0][11]
     # 不替人確認：沒有任何欄位被標成已確認，也沒有報價

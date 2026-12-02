@@ -14,6 +14,7 @@ from casemgr.config import CONFIG_DIR, load_config, pending_items
 from casemgr.pricing import PricingError, budget_position, calculate_quote, required_approvals
 from casemgr.backup import make_backup
 from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
+from casemgr.demo_data import load_demo, missing_demo_files
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.extraction import import_candidates
 from casemgr.autoassign import safe_text
@@ -158,7 +159,7 @@ if page == "案件總覽":
         else:
             st.info("沒有符合條件的案件。")
     else:
-        st.info("目前還沒有案件。登錄第一筆詢價，或從「素材匯入」批次建立。")
+        st.info("目前還沒有案件。登錄第一筆詢價，或從「素材匯入」批次建立（展示用：該頁有「一鍵載入題目 10/14 資料」）。")
     if review:
         st.subheader("待人工核對歸案")
         for r in review:
@@ -465,6 +466,25 @@ elif page == "素材匯入":
                "其餘放在下方待歸案，並附規則建議供確認（不會自動歸入）。")
     st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
                "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
+    with st.expander("展示用：一鍵載入題目 10/14 資料"):
+        st.caption("依序匯入目前公司的案件追蹤表、訪談素材與業務擷取的候選值，等於在「歷史匯入」「素材匯入」「匯入候選值」"
+                   "各手動上傳一次；重複載入不會重複計算。不會寄信、不會建立報價、不會確認任何欄位。")
+        gone = missing_demo_files()
+        if gone:
+            st.warning("找不到展示資料檔：" + "、".join(gone))
+        else:
+            demo_ok = st.checkbox(f"我了解這會把題目的 10/14 展示資料載入「{tenant['name']}」", key="demo_ok")
+            if st.button("載入展示資料", disabled=not demo_ok):
+                try:
+                    res = load_demo(conn, CFG, TID, ACTOR)
+                    h = res["history"]
+                    st.success(f"追蹤表：新建案件 {h['cases_created']}、歷史報價 {h['quotes']}（重複 {h['duplicates']}）、"
+                               f"追問 {h['followups']}；素材 {res['files']} 個檔案；新案候選值 {len(res['cases'])} 案。"
+                               "請到「案件總覽」與「需求確認與補件」查看。")
+                    for err in h["errors"]:
+                        st.warning(err)
+                except (ValueError, KeyError, C.CaseError) as e:
+                    st.error(f"載入失敗：{e}")
     c1, c2 = st.columns(2)
     kind_opt = c1.selectbox("文字檔來源類型", ["自動判斷", "業務筆記", "錄音逐字稿"])
     date_opt = c2.date_input("檔名沒有日期時使用的發言日期", value=None)

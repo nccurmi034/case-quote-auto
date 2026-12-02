@@ -279,6 +279,14 @@ def field_views(conn, cfg: Config, tenant_id: int, case_id: int) -> list[FieldVi
                 v.status = "建議值"
             if top["approximate"]:
                 v.note = (v.note + "；" if v.note else "") + "此值為約數"
+            if f.type in ("date", "number"):
+                # 素材只講「農曆年前」「整間」這類算不出來的說法：不是可用的值，要客戶提供確切日期或數字，
+                # 所以算待補（補件信會列出），不能因為有一句原話就當作已經有值。
+                try:
+                    _validate_value(f, top["value"])
+                except CaseError:
+                    v.status = "缺漏"
+                    v.note = f"素材只有「{top['value']}」，不是確切的{'日期' if f.type == 'date' else '數字'}，請客戶提供"
         elif f.default is not None:
             # 設定檔「說明」寫「未提及填 X」：素材沒提到時依設定檔帶 X，仍待業務確認
             v.status, v.suggested = "建議值", _default_value(f)

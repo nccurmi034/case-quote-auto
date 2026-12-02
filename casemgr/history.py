@@ -18,8 +18,24 @@ from typing import Any, Optional
 
 from openpyxl import load_workbook
 
-from .cases import LOST, STAGES, CaseError, find_or_create_case, get_case, log_event
+from .cases import (LOST, STAGES, CaseError, MatchResult, _resolve_alias, find_or_create_case, get_case, log_event,
+                    normalize_company)
 from .config import CONFIG_DIR
+
+
+def _existing_by_case_no(conn, tenant_id: int, company: str, case_no: Any) -> Optional[MatchResult]:
+    """追蹤表的案件編號已經是本公司同一家客戶的案件，就沿用，不重新建立。
+
+    一般歸案會略過「未成交結案」的舊案（同一家客戶再來詢價應開新案）；但歷史匯入是同一批資料，
+    重複匯入時已結案的歷史案件若被當成新案，會多出一筆重複案件。公司名稱對不上時不沿用，仍走一般歸案。"""
+    no = str(case_no or "").strip()
+    if not no:
+        return None
+    row = conn.execute("SELECT id, company_norm, needs_review FROM cases WHERE tenant_id=? AND case_no=?",
+                       (tenant_id, no)).fetchone()
+    if row is None or row["company_norm"] != _resolve_alias(conn, tenant_id, normalize_company(company)):
+        return None
+    return MatchResult(row["id"], False, bool(row["needs_review"]))
 
 FIELDS = {
     "tenant": "試用客戶（三家同表時用來篩選）", "case_no": "案件編號", "status": "狀態（未成交結案）",
@@ -123,7 +139,8 @@ def import_history(conn, tenant_id: int, content: bytes, mapping: dict, filename
             quote_date, sent_on = _date(get(rec, "quote_date")), _date(get(rec, "sent_on"))
             contact = _date(get(rec, "first_contact_on"))
             first = contact or quote_date or sent_on
-            m = find_or_create_case(conn, tenant_id, company, get(rec, "contact_email"), first or date.today(), actor)
+            m = _existing_by_case_no(conn, tenant_id, company, get(rec, "case_no")) or \
+                find_or_create_case(conn, tenant_id, company, get(rec, "contact_email"), first or date.today(), actor)
             stats["cases_created"] += int(m.created)
             if m.created:
                 upd, args = [], []
