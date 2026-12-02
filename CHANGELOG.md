@@ -5,6 +5,8 @@
 
 ## 2026-12-02
 
+- **11:34** — **公司管理加上修改與停用 (#14)** — weifenglin0103-code (`deb7e4f`)
+  - 異動檔案：`README.md`, `casemgr/cases.py`, `casemgr/login_page.py`, `casemgr/tenant_admin.py`, `tests/test_tenant_admin.py`
 - **11:27** — **管理後台新增「公司管理」：逐筆輸入或 Excel 匯入新增試用公司 (#13)** — weifenglin0103-code (`c204208`)
   - 異動檔案：`README.md`, `casemgr/login_page.py`, `casemgr/tenant_admin.py`, `tests/test_tenant_admin.py`
 - **10:38** — **主管週報同步可讓多家共用一份試算表 (#12)** — Linnnj1207 (`695ae7a`)
