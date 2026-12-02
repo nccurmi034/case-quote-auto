@@ -360,7 +360,8 @@ def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> d
         parts.append("煩請協助一次提供以下資料：\n" + "\n".join(f"  {i}. {m['label']}" for i, m in enumerate(items, 1)))
     if confirms:
         parts.append(("另外，" if items else "煩請協助") + "確認以下先前提到的約略數字或日期：\n" +
-                     "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}（約）" for i, c in enumerate(confirms, 1)))
+                     "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}" + ("" if "待確認" in _show(c["value"]) else "（約）")
+                               for i, c in enumerate(confirms, 1)))
     parts.append(f"如有任何問題請直接回覆本信。\n\n{tenant['name']} 業務團隊")
     body = parts[0] + "\n\n".join(parts[1:])
     return {"to": case["contact_email"], "cc": case["owner"],
