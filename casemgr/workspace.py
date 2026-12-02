@@ -248,9 +248,9 @@ elif page == "需求確認與補件":
                                        for c in v.candidates]))
             default = v.confirmed if v.status == "已確認" else v.suggested
             raw = st.text_input("確認值（JSON 或文字）", value="" if default is None else json.dumps(default, ensure_ascii=False),
-                                key=f"cv_{f.code}")
-            reason = st.text_input("採用理由", key=f"cr_{f.code}")
-            if st.button("確認此欄位", key=f"cb_{f.code}"):
+                                key=f"cv_{case['id']}_{f.code}")
+            reason = st.text_input("採用理由", key=f"cr_{case['id']}_{f.code}")
+            if st.button("確認此欄位", key=f"cb_{case['id']}_{f.code}"):
                 try:
                     val = json.loads(raw)
                 except json.JSONDecodeError:
