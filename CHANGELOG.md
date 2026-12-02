@@ -5,10 +5,18 @@
 
 ## 2026-12-02
 
+- **11:38** — **合併自動歸案建議（規則版）：高信心自動歸入、中信心預選一鍵確認、解除歸案** — weifenglin (`dfc17ea`)
+  - 異動檔案：`README.md`, `casemgr/autoassign.py`, `casemgr/cases.py`, `casemgr/db.py`, `casemgr/ingest.py`, `casemgr/workspace.py`, `tests/test_autoassign.py`, `tests/test_autoassign_round2.py`, `tests/test_autoassign_round3.py`, `tests/test_autoassign_ui.py`
+- **11:35** — **自動歸案建議第三輪修正：效能殘留、大小上限、安全預設值、貼上來信與標題規則** — weifenglin (`c109e1a`)
+  - 異動檔案：`casemgr/autoassign.py`, `casemgr/ingest.py`, `casemgr/workspace.py`, `tests/test_autoassign.py`, `tests/test_autoassign_round2.py`, `tests/test_autoassign_round3.py`, `tests/test_autoassign_ui.py`
 - **11:34** — **公司管理加上修改與停用 (#14)** — weifenglin0103-code (`deb7e4f`)
   - 異動檔案：`README.md`, `casemgr/cases.py`, `casemgr/login_page.py`, `casemgr/tenant_admin.py`, `tests/test_tenant_admin.py`
 - **11:27** — **管理後台新增「公司管理」：逐筆輸入或 Excel 匯入新增試用公司 (#13)** — weifenglin0103-code (`c204208`)
   - 異動檔案：`README.md`, `casemgr/login_page.py`, `casemgr/tenant_admin.py`, `tests/test_tenant_admin.py`
+- **11:19** — **自動歸案建議第二輪修正：外部來信降級、文字檔只靠公司名降為中、新增解除歸案** — weifenglin (`a9e23b9`)
+  - 異動檔案：`casemgr/autoassign.py`, `casemgr/cases.py`, `casemgr/ingest.py`, `casemgr/workspace.py`, `tests/test_autoassign.py`, `tests/test_autoassign_round2.py`, `tests/test_autoassign_ui.py`
+- **10:56** — **新增規則版自動歸案建議：高信心自動歸案，中低信心附建議待確認** — weifenglin (`fea3f19`)
+  - 異動檔案：`README.md`, `casemgr/autoassign.py`, `casemgr/cases.py`, `casemgr/db.py`, `casemgr/ingest.py`, `casemgr/workspace.py`, `tests/test_autoassign.py`, `tests/test_autoassign_ui.py`
 - **10:38** — **主管週報同步可讓多家共用一份試算表 (#12)** — Linnnj1207 (`695ae7a`)
   - 異動檔案：`README.md`, `scripts/sync_weekly_report.py`, `tests/test_sync_weekly_report.py`
 - **10:24** — **主管週報同步：一次處理三家，新增展示模式 (#11)** — Linnnj1207 (`8c57173`)
