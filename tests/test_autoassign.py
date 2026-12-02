@@ -231,10 +231,12 @@ def test_forwarded_mail_uses_original_sender_in_ingest(conn):
     assert row["sender"] == "liang.cs@nuanqiu.example"          # 存的是原寄件人，不是轉寄人
     s = suggest_for_source(conn, t, row, CFG)
     assert (s.action, s.contact_email, s.company) == ("create_new", "liang.cs@nuanqiu.example", "暖丘寵物用品有限公司")
-    # 建案後，同一位原寄件人再來信（直接寄、或再被轉寄）都歸同案
+    # 建案後：直接寄來的信箱相同才是高信心；轉寄信的原寄件人來自內文標頭、可偽造，最多只能中信心
     C.find_or_create_case(conn, t, "暖丘寵物用品有限公司", "liang.cs@nuanqiu.example", D, "測試")
     r2 = ingest_file(conn, CFG, t, "fwd2.eml", eml("陳郁婷 <chen@lingyue.example>", "FW: 再補充", body + "\n補充：預算不變"), "業務A")
-    assert r2["結果"] == "已歸入既有案件" and r2["案件"]
+    assert r2["結果"].startswith("待歸案") and "建議信心「中」" in r2["結果"] and "無法驗證" in r2["結果"]
+    r3 = ingest_file(conn, CFG, t, "direct.eml", eml("梁芷瑄 <liang.cs@nuanqiu.example>", "補充", "預算不變"), "業務A")
+    assert r3["結果"] == "已歸入既有案件" and r3["案件"]
 
 
 def test_forwarder_email_is_only_a_weak_clue(conn):

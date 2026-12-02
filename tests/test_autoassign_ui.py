@@ -79,10 +79,11 @@ def test_pending_page_shows_suggestions_without_error(app):
     assert len(unassigned_sources(conn, t)) == 3       # high 那封已自動歸入
     at = _start()
     assert not at.exception
-    captions = " ".join(c.value for c in at.caption)
+    captions = " ".join(c.value for c in list(at.caption) + list(at.text))   # 原因改用純文字（st.text）顯示
     assert "建議信心" in " ".join(m.value for m in at.markdown)
     assert "簡稱" in captions and "北辰牙醫診所" in captions
     assert "青禾" not in captions                                          # 別家公司的案件與來源看不到
+    assert any(e.label.startswith("【中】") for e in at.expander)          # 標題直接顯示信心
     labels = [b.label for b in at.button]
     assert any(l.startswith("採用建議：歸入") for l in labels)
     assert any(l.startswith("採用建議：建立新案件") for l in labels)
@@ -110,3 +111,33 @@ def test_one_click_confirm_assigns_and_low_stays_manual(app):
     _open_page(at)
     assert not at.exception and not any(b.label.startswith("採用建議") for b in at.button)
     assert any(r.label == "歸案方式" for r in at.radio)          # 原本的手動流程還在
+
+
+def test_unassign_from_case_page_and_markdown_safety(app):
+    conn, t = app
+    # 1. 別有用心的公司名：畫面上不得出現可被渲染成連結或圖片的 Markdown
+    evil = "![x](https://evil.example/a.png) [點我](https://evil.example)"
+    C.find_or_create_case(conn, t, evil, "evil@evil.example", date(2026, 10, 5), "x")
+    ingest_file(conn, CFG, t, "e.eml", _eml("x <evil@evil.example>", "補充", "預算不變 評估中"), "業務A")
+    at = _start()
+    assert not at.exception
+    shown = [b.label for b in at.button] + [e.label for e in at.expander] + [m.value for m in at.markdown]
+    assert not any("](" in x or "![" in x for x in shown)
+    # 2. 案件頁：自動歸入的來源有標示，按「解除歸案」後回到待歸案
+    cid = conn.execute("SELECT id FROM cases WHERE company_name='暖丘寵物用品有限公司'").fetchone()[0]
+    next(b for b in at.sidebar.button if b.key == "nav_需求確認與補件").click().run() if any(
+        b.key == "nav_需求確認與補件" for b in at.sidebar.button) else next(
+        b for b in at.button if b.key == "nav_需求確認與補件").click().run()
+    assert not at.exception
+    pick = next((s for s in at.selectbox if s.key == "rq"), None) or next((s for s in at.selectbox if "案件" in s.label), None)
+    if pick is not None:
+        pick.select_index(next(i for i, o in enumerate(pick.options) if "暖丘" in str(o))).run()
+    texts = " ".join(x.value for x in at.text)
+    assert "系統自動歸入" in texts
+    btn = next(b for b in at.button if b.label == "解除歸案")
+    assert btn.disabled                                    # 要先勾選確認才能按
+    next(c for c in at.checkbox if c.label.startswith("確認要解除")).check().run()
+    next(b for b in at.button if b.label == "解除歸案").click().run()
+    assert not at.exception
+    assert any(r["ref"] == "ok.eml" for r in unassigned_sources(conn, t))
+    assert conn.execute("SELECT 1 FROM events WHERE kind='撤銷歸案' AND actor='業務A'").fetchone()

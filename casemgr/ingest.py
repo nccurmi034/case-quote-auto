@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import json
 from datetime import date, datetime
 from email import policy
 from email.parser import BytesParser
@@ -125,7 +126,7 @@ def _auto_assign_note(sug: Suggestion) -> str:
 def _log_auto_assign(conn, tenant_id: int, sug: Suggestion, source_id: int, ref: str, importer: str) -> None:
     """自動歸案要留痕：異動紀錄的操作者是「系統自動」，並記下匯入者與判斷原因。"""
     log_event(conn, tenant_id, sug.case_id, "來源歸案", AUTO_ACTOR, source_id=source_id, ref=ref,
-              auto=True, confidence=sug.confidence, reasons=sug.reasons, imported_by=importer)
+              auto=True, confidence=sug.confidence, rule=sug.rule, reasons=sug.reasons, imported_by=importer)
     conn.commit()
 
 
@@ -135,10 +136,12 @@ def suggest_for_source(conn, tenant_id: int, row, cfg: Optional[Config] = None) 
     keys = row.keys() if hasattr(row, "keys") else []
     sender = (row["sender"] if "sender" in keys else None) or ""
     body = row["body"] or ""
-    if not sender and row["kind"] == "客戶來信":
-        fwd = _split_forward(body)
-        sender = fwd["sender"] if fwd else ""
-    return suggest_assignment(conn, tenant_id, body=body, sender=sender, cfg=cfg)
+    fwd = _split_forward(body) if row["kind"] == "客戶來信" else None
+    if not sender and fwd:
+        sender = fwd["sender"]
+    # 客戶來信是外部來信；內文有轉寄標頭時，寄件人無法驗證（只信外層真實 From，而外層 From 沒有存）
+    return suggest_assignment(conn, tenant_id, body=body, sender=sender, cfg=cfg,
+                              external_mail=row["kind"] == "客戶來信", sender_verified=fwd is None)
 
 
 def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes, actor: str,
@@ -155,8 +158,10 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
             return res
         orig = m["forwarded"] or {"sender": m["sender"], "sent_at": m["sent_at"], "body": m["body"]}
         # 轉寄信：原寄件人是主要線索，轉寄人信箱只是弱線索（最多 medium，不自動歸入）
+        # 外部來信：只信外層真實 From。轉寄信的原寄件人來自內文標頭、可偽造，所以不當高信心依據
         sug = suggest_assignment(conn, tenant_id, body=m["body"], sender=orig["sender"],
-                                 forwarder=m["sender"] if m["forwarded"] else "", cfg=cfg)
+                                 forwarder=m["sender"] if m["forwarded"] else "", cfg=cfg,
+                                 external_mail=True, sender_verified=not m["forwarded"])
         case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
         sid, dup = register_source(conn, tenant_id, case["id"] if case else None, "客戶來信",
                                    m["received_on"] or text_date or base_date or date.today(), m["body"], ref=filename,
@@ -247,5 +252,50 @@ def assign_source(conn, tenant_id: int, source_id: int, actor: str, case_id: Opt
     conn.execute("UPDATE sources SET case_id=? WHERE id=?", (case_id, source_id))
     conn.execute("UPDATE sources SET case_id=? WHERE duplicate_of=?", (case_id, source_id))
     log_event(conn, tenant_id, case_id, "來源歸案", actor, source_id=source_id, ref=src["ref"])
+    conn.commit()
+    return case_id
+
+
+# ---------- 解除歸案 ----------
+
+def case_sources(conn, tenant_id: int, case_id: int) -> list[dict]:
+    """某案件底下的來源（不含重複轉寄列），並標示是否為「系統自動歸入」（以該來源最後一筆歸案紀錄判斷）。"""
+    get_case(conn, tenant_id, case_id)
+    last: dict = {}
+    for ev in conn.execute("SELECT actor, detail FROM events WHERE tenant_id=? AND case_id=? AND kind='來源歸案'"
+                           " ORDER BY id", (tenant_id, case_id)):
+        try:
+            last[json.loads(ev["detail"]).get("source_id")] = ev["actor"]
+        except (ValueError, AttributeError):
+            continue
+    rows = conn.execute("SELECT * FROM sources WHERE tenant_id=? AND case_id=? AND duplicate_of IS NULL"
+                        " ORDER BY received_on, id", (tenant_id, case_id)).fetchall()
+    return [dict(r) | {"auto": last.get(r["id"]) == AUTO_ACTOR} for r in rows]
+
+
+def unassign_source(conn, tenant_id: int, source_id: int, actor: str) -> int:
+    """解除歸案：把來源（與其重複轉寄列）放回待歸案。回傳原案件 ID。
+
+    - 只能處理本公司、且已歸案的來源；重複轉寄列會改處理它的原始來源。
+    - 該來源已產生、尚未被確認值採用的候選值會一併作廢（刪除）並寫進異動紀錄；
+      只要有任何一筆候選值已被「需求確認」採用，就整個擋住並說明，避免確認值默默失去來源。
+    """
+    src = conn.execute("SELECT * FROM sources WHERE id=? AND tenant_id=?", (source_id, tenant_id)).fetchone()
+    if src is None:
+        raise CaseError("找不到來源，或無權處理其他公司的來源")
+    if src["duplicate_of"] is not None:
+        return unassign_source(conn, tenant_id, src["duplicate_of"], actor)
+    if src["case_id"] is None:
+        raise CaseError("這份來源目前沒有歸案")
+    case_id = src["case_id"]
+    cands = conn.execute("SELECT id, field FROM candidates WHERE source_id=?", (source_id,)).fetchall()
+    used = [c for c in cands if conn.execute("SELECT 1 FROM requirements WHERE candidate_id=?", (c["id"],)).fetchone()]
+    if used:
+        raise CaseError("這份來源的內容已被需求確認採用（欄位：" + "、".join(sorted({c["field"] for c in used}))
+                        + "），不能直接解除歸案；請先到「需求確認與補件」重新確認這些欄位，或請主管處理。")
+    conn.execute("DELETE FROM candidates WHERE source_id=?", (source_id,))
+    conn.execute("UPDATE sources SET case_id=NULL WHERE id=? OR duplicate_of=?", (source_id, source_id))
+    log_event(conn, tenant_id, case_id, "撤銷歸案", actor, source_id=source_id, ref=src["ref"], from_case_id=case_id,
+              voided_candidates=[c["field"] for c in cands])
     conn.commit()
     return case_id

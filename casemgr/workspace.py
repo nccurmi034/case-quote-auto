@@ -16,7 +16,9 @@ from casemgr.backup import make_backup
 from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.extraction import import_candidates
-from casemgr.ingest import assign_source, ingest_file, ingest_zip, suggest_for_source, unassigned_sources
+from casemgr.autoassign import safe_text
+from casemgr.ingest import (assign_source, case_sources, ingest_file, ingest_zip, suggest_for_source, unassign_source,
+                            unassigned_sources)
 from casemgr.xlsx_config import validate_and_save, validate_and_save_tenants
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import PREVIEW, MailSettings
@@ -28,6 +30,7 @@ from casemgr.ui import page_heading
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
 CFG = app_config()
+_PENDING_MAX = 50   # 待歸案畫面一次最多顯示幾筆（每筆都要即時算建議）
 conn = get_conn()
 MAIL = MailSettings.from_env()
 
@@ -113,7 +116,7 @@ def case_picker(key):
         st.button("登錄一筆新詢價", on_click=open_page, args=("新增來源",), type="primary")
         st.stop()
     return st.selectbox("案件", rows, key=key,
-                        format_func=lambda r: f"{r['case_no']}　{r['company_name']}　[{r['stage']}]")
+                        format_func=lambda r: safe_text(f"{r['case_no']}　{r['company_name']}　{r['stage']}"))
 
 
 # ---------- 案件總覽 ----------
@@ -299,6 +302,21 @@ elif page == "需求確認與補件":
                 except C.CaseError as e:
                     st.error(str(e))
 
+    srcs = case_sources(conn, TID, case["id"])
+    if srcs:
+        with st.expander(f"此案件的來源（{len(srcs)}）與解除歸案"):
+            st.caption("歸錯案時，可把來源放回待歸案。尚未被需求確認採用的候選值會一併作廢；已被採用的會擋住並提示。")
+            for srow in srcs:
+                tag = "　【系統自動歸入】" if srow["auto"] else ""
+                st.text(f"{srow['received_on']}　{srow['kind']}　{safe_text(srow['ref'] or '')}{tag}")
+                ok = st.checkbox("確認要解除這份來源的歸案", key=f"uok{srow['id']}")
+                if st.button("解除歸案", key=f"ub{srow['id']}", disabled=not ok):
+                    try:
+                        unassign_source(conn, TID, srow["id"], ACTOR)
+                        st.rerun()
+                    except C.CaseError as e:
+                        st.error(str(e))
+
     st.subheader("階段推進")
     st.write(f"目前階段：**{case['stage']}**")
     c1, c2 = st.columns(2)
@@ -463,17 +481,20 @@ elif page == "素材匯入":
     pending = unassigned_sources(conn, TID)
     st.subheader(f"待歸案來源（{len(pending)}）")
     cases_ = [dict(r) for r in conn.execute("SELECT id, case_no, company_name FROM cases WHERE tenant_id=? ORDER BY id DESC", (TID,))]
-    for srow in pending:
-        with st.expander(f"{srow['received_on']}　{srow['kind']}　{srow['ref'] or ''}" + ("　⚠️可疑" if srow["suspicious"] else "")):
+    if len(pending) > _PENDING_MAX:
+        st.info(f"待歸案較多，只顯示前 {_PENDING_MAX} 筆；其餘請先處理上面這些。")
+    for srow in pending[:_PENDING_MAX]:
+        sug = suggest_for_source(conn, TID, srow, CFG)   # 即時用規則計算，不寫入資料庫
+        mark = f"【{sug.label}】" if sug.confidence != "low" else ""
+        with st.expander(f"{mark}{srow['received_on']}　{srow['kind']}　{safe_text(srow['ref'] or '')}" + ("　⚠️可疑" if srow["suspicious"] else "")):
             if srow["suspicious"]:
                 st.error(f"可疑：{srow['suspicious_reason']}（信中指令不會執行）")
             st.text(srow["body"][:2000])
-            sug = suggest_for_source(conn, TID, srow, CFG)   # 即時用規則計算，不寫入資料庫
-            opts, mode_idx, case_idx = cases_, 0, 0
+            opts, mode_idx = cases_, 0
             if sug.confidence != "low":
                 st.markdown(f"**建議信心：{sug.label}**")
                 for why in sug.reasons:
-                    st.caption("・" + why)
+                    st.text("・" + why)   # 原因含來源內容抽出的名稱，用純文字顯示，不會被當成連結或圖片
                 cand_ids = [c["case_id"] for c in sug.candidates]
                 if sug.action == "assign_existing":
                     # 建議的案件排最前面並預選；多筆候選時只把候選排前面，由業務自己選
@@ -483,15 +504,15 @@ elif page == "素材匯入":
                 elif sug.action == "create_new":
                     mode_idx = 1
                     if sug.candidates:
-                        st.caption("名稱相近的既有案件：" + "、".join(f"{c['case_no']} {c['company']}" for c in sug.candidates))
+                        st.text("名稱相近的既有案件：" + "、".join(safe_text(f"{c['case_no']} {c['company']}") for c in sug.candidates))
                 if sug.action == "assign_existing" and sug.case_id is not None:
-                    if st.button(f"採用建議：歸入 {sug.case_no} {sug.company}", key=f"ad{srow['id']}", type="primary"):
+                    if st.button(f"採用建議：歸入 {safe_text(sug.case_no)} {safe_text(sug.company)}", key=f"ad{srow['id']}", type="primary"):
                         try:
                             assign_source(conn, TID, srow["id"], ACTOR, case_id=sug.case_id); st.rerun()
                         except C.CaseError as e:
                             st.error(str(e))
                 elif sug.action == "create_new":
-                    if st.button(f"採用建議：建立新案件「{sug.company}」", key=f"ad{srow['id']}", type="primary"):
+                    if st.button(f"採用建議：建立新案件「{safe_text(sug.company)}」", key=f"ad{srow['id']}", type="primary"):
                         try:
                             assign_source(conn, TID, srow["id"], ACTOR, company=sug.company,
                                           contact_email=sug.contact_email); st.rerun()
@@ -501,7 +522,7 @@ elif page == "素材匯入":
             try:
                 if mode == "歸入既有案件" and cases_:
                     target = st.selectbox("案件", opts, key=f"c{srow['id']}",
-                                          format_func=lambda r: f"{r['case_no']} {r['company_name']}")
+                                          format_func=lambda r: safe_text(f"{r['case_no']} {r['company_name']}"))
                     if st.button("歸案", key=f"b{srow['id']}"):
                         assign_source(conn, TID, srow["id"], ACTOR, case_id=target["id"]); st.rerun()
                 else:
