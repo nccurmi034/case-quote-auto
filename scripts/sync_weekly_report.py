@@ -44,6 +44,7 @@ def report_rows(db_path, config_path, tenant_code, start, end):
         ["公司", report["tenant"]],
         ["統計起日", report["start"]],
         ["統計迄日", report["end"]],
+        ["資料來源", os.environ.get("REPORT_SOURCE") or "正式資料庫"],
         ["新案件數", len(report["new_cases"])],
         ["系統已寄報價數", report["sent_count"]],
         ["歷史已寄報價數", report["hist_count"]],
@@ -92,6 +93,21 @@ def _google_error(exc):
     return f"Google Sheets returned HTTP {exc.code}: {detail}. {hint}".strip()
 
 
+def targets(tenant_codes, spreadsheet_ids, dry_run):
+    """SHEETS_TENANT_CODE 與 SHEETS_SPREADSHEET_ID 可用逗號列多家，依順序一對一配對。"""
+    codes = [c.strip() for c in tenant_codes.split(",") if c.strip()]
+    ids = [i.strip() for i in spreadsheet_ids.split(",") if i.strip()]
+    if not codes:
+        raise ValueError("SHEETS_TENANT_CODE must list at least one tenant code.")
+    if len(set(codes)) != len(codes):
+        raise ValueError("SHEETS_TENANT_CODE lists the same tenant more than once.")
+    if dry_run and not ids:
+        return [(code, "") for code in codes]
+    if len(ids) != len(codes):
+        raise ValueError("SHEETS_SPREADSHEET_ID must list one spreadsheet per tenant code, in the same order.")
+    return list(zip(codes, ids))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start", required=True, type=date.fromisoformat)
@@ -99,22 +115,31 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     try:
-        rows = report_rows(
-            Path(os.environ.get("CASEMGR_DB", "")),
-            Path(os.environ.get("CASEMGR_CONFIG", "")),
-            os.environ.get("SHEETS_TENANT_CODE", ""),
-            args.start,
-            args.end,
-        )
-        if args.dry_run:
-            print(f"Report validated for {args.start} through {args.end} ({len(rows)} rows).")
-        else:
-            publish(
-                os.environ.get("SHEETS_SPREADSHEET_ID", ""),
-                os.environ.get("SHEETS_ACCESS_TOKEN", ""),
-                rows,
-            )
-            print(f"Published weekly report for {args.start} through {args.end}.")
+        pairs = targets(os.environ.get("SHEETS_TENANT_CODE", ""),
+                        os.environ.get("SHEETS_SPREADSHEET_ID", ""), args.dry_run)
+        # 先驗證所有公司，全部通過才寫入，避免只寫了一部分
+        reports = []
+        for code, spreadsheet_id in pairs:
+            try:
+                rows = report_rows(
+                    Path(os.environ.get("CASEMGR_DB", "")),
+                    Path(os.environ.get("CASEMGR_CONFIG", "")),
+                    code,
+                    args.start,
+                    args.end,
+                )
+            except ValueError as exc:
+                raise ValueError(f"[{code}] {exc}") from None
+            reports.append((code, spreadsheet_id, rows))
+        for code, spreadsheet_id, rows in reports:
+            if args.dry_run:
+                print(f"[{code}] Report validated for {args.start} through {args.end} ({len(rows)} rows).")
+            else:
+                try:
+                    publish(spreadsheet_id, os.environ.get("SHEETS_ACCESS_TOKEN", ""), rows)
+                except ValueError as exc:
+                    raise ValueError(f"[{code}] {exc}") from None
+                print(f"[{code}] Published weekly report for {args.start} through {args.end}.")
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.exit(1, f"Weekly report sync failed: {exc}\n")
 
