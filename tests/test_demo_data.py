@@ -104,3 +104,12 @@ def test_unusable_date_or_number_counts_as_missing(conn):
     v2, cid2 = _view(conn, tid, "拾穗文創", "site_type")
     assert v2.status == "建議值" and v2.suggested == "展示間"
     assert C.lead_status(conn, CFG, tid, cid2)[0] == "線索"
+
+
+def test_mail_settings_read_getter(monkeypatch):
+    from casemgr.mailer import MailSettings
+    for k in ("MAIL_MODE", "MAIL_TEST_TO", "SMTP_HOST"):
+        monkeypatch.delenv(k, raising=False)
+    s = MailSettings.from_env({"MAIL_MODE": "test", "MAIL_TEST_TO": "a@b.c", "SMTP_HOST": "h", "SMTP_SSL": "1"}.get)
+    assert (s.mode, s.test_to, s.host, s.use_ssl) == ("test", "a@b.c", "h", True)
+    assert MailSettings.from_env().mode == "dryrun"

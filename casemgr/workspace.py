@@ -33,7 +33,7 @@ from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 CFG = app_config()
 _PENDING_MAX = 50   # 待歸案畫面一次最多顯示幾筆（每筆都要即時算建議）
 conn = get_conn()
-MAIL = MailSettings.from_env()
+MAIL = MailSettings.from_env(secret)
 
 # ---------- 登入：身分與所屬公司只認帳號 ----------
 _codes = [t["code"] for t in CFG.tenants]
@@ -379,12 +379,20 @@ elif page == "報價試算":
                        + "、".join(st.session_state[seed_key + "_undecided"]))
         inc = c3.text_area("範圍包含（依設定檔「範圍項目」帶入，可加上本案需求單特別講的項目）", key=f"inc_{case['id']}")
         exc = c4.text_area("範圍不包含（依設定檔「範圍項目」帶入，可加上本案特別講的項目）", key=f"exc_{case['id']}")
+        def _fallback_notes(case_id, ind):
+            # 沒按「帶入計價項目」就直接建立版本時，仍用已確認需求補上「數量與說明」，避免報價單說明欄空白
+            try:
+                derived, _ = case_items(conn, CFG, TID, case_id)
+                return item_descriptions(ind, confirmed_values(conn, CFG, TID, case_id), derived)
+            except PricingError:
+                return None
+
         if st.button("建立報價版本"):
             try:
                 save_quote_version(conn, CFG, TID, case["id"], q, today, ACTOR,
                                    [x.strip() for x in inc.splitlines() if x.strip()],
                                    [x.strip() for x in exc.splitlines() if x.strip()],
-                                   st.session_state.get(seed_key + "_notes"))
+                                   st.session_state.get(seed_key + "_notes") or _fallback_notes(case["id"], ind))
                 st.success("已建立，狀態：待送核。請到「核准與寄送」送主管核准。")
             except C.CaseError as e:
                 st.error(str(e))

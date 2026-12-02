@@ -23,6 +23,16 @@ from typing import Callable, Optional
 from .cases import CaseError, log_event
 
 
+class _Env:
+    """依序讀取：環境變數優先，其次 getter（例如 Streamlit Secrets）。"""
+
+    def __init__(self, getter=None):
+        self._g = getter
+
+    def get(self, key, default=""):
+        return os.environ.get(key) or (self._g(key) if self._g else None) or default
+
+
 @dataclass(frozen=True)
 class MailSettings:
     mode: str = "dryrun"
@@ -36,8 +46,8 @@ class MailSettings:
     use_ssl: bool = False
 
     @classmethod
-    def from_env(cls) -> "MailSettings":
-        e = os.environ
+    def from_env(cls, getter=None) -> "MailSettings":
+        e = _Env(getter)
         return cls(mode=e.get("MAIL_MODE", "dryrun"), host=e.get("SMTP_HOST", ""),
                    port=int(e.get("SMTP_PORT", "587")), user=e.get("SMTP_USER", ""),
                    password=e.get("SMTP_PASSWORD", ""), sender=e.get("MAIL_FROM", ""),
