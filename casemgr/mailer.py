@@ -23,6 +23,11 @@ from typing import Callable, Optional
 from .cases import CaseError, log_event
 
 
+def _addr(v: str) -> str:
+    """設定值常被連同 <> 或引號、空白一起貼進來；去掉後才是純地址（含 <> 的收件人會被 Gmail 斷線）。"""
+    return v.strip().strip("<>\"' ").strip()
+
+
 class _Env:
     """依序讀取：環境變數優先，其次 getter（例如 Streamlit Secrets）。"""
 
@@ -49,9 +54,9 @@ class MailSettings:
     def from_env(cls, getter=None) -> "MailSettings":
         e = _Env(getter)
         return cls(mode=e.get("MAIL_MODE", "dryrun"), host=e.get("SMTP_HOST", ""),
-                   port=int(e.get("SMTP_PORT", "587")), user=e.get("SMTP_USER", ""),
-                   password=e.get("SMTP_PASSWORD", "").replace(" ", ""), sender=e.get("MAIL_FROM", ""),
-                   test_to=e.get("MAIL_TEST_TO", ""), outbox_dir=e.get("MAIL_OUTBOX_DIR", "data/outbox"),
+                   port=int(e.get("SMTP_PORT", "587")), user=_addr(e.get("SMTP_USER", "")),
+                   password=e.get("SMTP_PASSWORD", "").replace(" ", ""), sender=_addr(e.get("MAIL_FROM", "")),
+                   test_to=_addr(e.get("MAIL_TEST_TO", "")), outbox_dir=e.get("MAIL_OUTBOX_DIR", "data/outbox"),
                    use_ssl=e.get("SMTP_SSL", "") == "1")
 
     def check(self) -> None:

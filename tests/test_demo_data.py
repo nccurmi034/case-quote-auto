@@ -127,3 +127,10 @@ def test_mail_settings_reject_non_ascii(monkeypatch):
     assert s.password == "abcdefghijklmnop"
     with pytest.raises(CaseError, match="SMTP_USER"):
         s.check()
+
+
+def test_mail_addresses_strip_brackets():
+    from casemgr.mailer import MailSettings
+    g = {"MAIL_TEST_TO": "<a@gmail.com>", "SMTP_USER": " <b@gmail.com> ", "MAIL_FROM": '"<c@gmail.com>"'}
+    s = MailSettings.from_env(g.get)
+    assert (s.test_to, s.user, s.sender) == ("a@gmail.com", "b@gmail.com", "c@gmail.com")
