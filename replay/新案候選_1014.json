@@ -1,5 +1,5 @@
 {
-  "_說明": "題目 10/14 回放用：12 筆新案從「訪談素材_0915-1013」逐句抄錄的候選值。每個值都附來源檔與原句，沒有出現在素材的欄位不填。候選值只是整理結果，仍要業務在系統逐欄確認後才能試算（逐字稿 [03:35]）。需要判斷的地方（例如選項對不上、模糊日期）只記原句，不自行換算。",
+  "_說明": "題目 10/14 回放用：12 筆新案從「訪談素材_0915-1013」逐句抄錄的候選值。每個值都附來源檔與原句，沒有出現在素材的欄位不填。候選值只是整理結果，仍要業務在系統逐欄確認後才能試算（逐字稿 [03:35]）。需要判斷的地方（例如選項對不上、模糊日期、只說「整間」沒寫坪數）只記原句，不自行換算。",
   "tenants": {
     "LY": [
       {
@@ -251,10 +251,10 @@
             {"field": "contact_phone", "value": "02-2731-9087", "quote": "對，電話 02-2731-9087。"},
             {"field": "site_address", "value": "大安區", "quote": "對，大安區這間，原本是服飾店"},
             {"field": "total_ping", "value": 35, "quote": "房東給的是一百一十五平方公尺（115 ÷ 3.3058 ≈ 34.8，依設定檔四捨五入到 35 坪；原值 115 m²）"},
-            {"field": "demo_ping", "value": 35, "quote": "整間都拆，地板天花板都不要了。"},
-            {"field": "elec_ping", "value": 35, "quote": "整間重拉，吧台那邊要加迴路。"},
+            {"field": "demo_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "整間都拆，地板天花板都不要了。"},
+            {"field": "elec_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "整間重拉，吧台那邊要加迴路。"},
             {"field": "wood_ping", "value": 20, "approximate": true, "quote": "木作大概二十坪的範圍，其他地方留空。"},
-            {"field": "paint_ping", "value": 35, "quote": "油漆整間？／整間。"},
+            {"field": "paint_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "油漆整間？／整間。"},
             {"field": "material_grade", "value": "中", "quote": "中等就好，不用太高級，但要耐用。"},
             {"field": "with_design", "value": true, "quote": "要你們設計，我們沒有圖。"},
             {"field": "start_date", "value": "2026-11-02", "quote": "房東說十一月二號交屋，那天就可以開工。"},
@@ -280,7 +280,7 @@
             {"field": "total_ping", "value": 60, "quote": "辦公室 60 坪，松山區"},
             {"field": "demo_ping", "value": 0, "quote": "不用拆除（毛胚交屋）"},
             {"field": "elec_ping", "value": 60, "quote": "水電整間 60 坪、油漆整間、木作 30 坪"},
-            {"field": "paint_ping", "value": 60, "quote": "水電整間 60 坪、油漆整間、木作 30 坪"},
+            {"field": "paint_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "水電整間 60 坪、油漆整間、木作 30 坪"},
             {"field": "wood_ping", "value": 30, "quote": "木作 30 坪（櫃子、會議室隔間）"},
             {"field": "material_grade", "value": "標準", "quote": "標準等級即可"},
             {"field": "with_design", "value": false, "quote": "不用設計，他們有建築師的圖"},
@@ -304,8 +304,8 @@
             {"field": "site_type", "value": "診所", "quote": "北辰牙醫診所（設定檔選項只有住宅／辦公室／店面，需業務判斷）"},
             {"field": "site_address", "value": "文山區", "quote": "我們是文山區的北辰牙醫診所"},
             {"field": "total_ping", "value": 40, "approximate": true, "quote": "診間與候診區約 40 坪"},
-            {"field": "elec_ping", "value": 40, "approximate": true, "quote": "水電與油漆整間"},
-            {"field": "paint_ping", "value": 40, "approximate": true, "quote": "水電與油漆整間"},
+            {"field": "elec_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "水電與油漆整間"},
+            {"field": "paint_ping", "value": "整間（待確認實際坪數）", "approximate": true, "quote": "水電與油漆整間"},
             {"field": "wood_ping", "value": 15, "approximate": true, "quote": "木作約 15 坪（櫃台與收納）"},
             {"field": "material_grade", "value": "中", "quote": "材料中等級，需要設計"},
             {"field": "with_design", "value": true, "quote": "材料中等級，需要設計"},
