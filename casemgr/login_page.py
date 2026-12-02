@@ -7,6 +7,7 @@ import streamlit as st
 
 from . import auth as A
 from .cases import CaseError
+from .runtime import registration_open
 
 _VIEW = "auth_view"
 _FLASH = "auth_flash"
@@ -71,7 +72,7 @@ def render(conn, tenants: list[dict]) -> None:
     st.markdown(_ENTRY_STYLE, unsafe_allow_html=True)
     with st.container(key="auth_entry"):
         if view == "home":
-            _home()
+            _home(registration_open())
             return
         flash = st.session_state.pop(_FLASH, None)
         if flash:
@@ -79,12 +80,12 @@ def render(conn, tenants: list[dict]) -> None:
         with st.container(key="auth_panel"):
             st.caption("千早數位集團 · 業務案件管理")
             if view == "register":
-                _register(conn, tenants)
+                _register(conn, tenants, registration_open())
             else:
-                _login(conn, tenants)
+                _login(conn, tenants, registration_open())
 
 
-def _home() -> None:
+def _home(register_open: bool) -> None:
     with st.container(key="auth_hero"):
         st.markdown("**千早數位集團**")
         st.title("業務案件管理")
@@ -92,12 +93,15 @@ def _home() -> None:
     with st.container(key="auth_employee"):
         st.subheader("試用企業同仁")
         st.write("登入公司工作區，處理案件與報價。")
-        login, register = st.columns(2)
-        login.button("員工登入", type="primary", width="stretch", on_click=_go, args=("login",))
-        register.button("申請員工帳號", width="stretch", on_click=_go, args=("register",))
+        if register_open:
+            login, register = st.columns(2)
+            login.button("員工登入", type="primary", width="stretch", on_click=_go, args=("login",))
+            register.button("申請員工帳號", width="stretch", on_click=_go, args=("register",))
+        else:
+            st.button("員工登入", type="primary", width="stretch", on_click=_go, args=("login",))
 
 
-def _login(conn, tenants: list[dict]) -> None:
+def _login(conn, tenants: list[dict], register_open: bool) -> None:
     st.header("員工登入")
     with st.form("login", border=False):
         username = st.text_input("帳號")
@@ -114,13 +118,20 @@ def _login(conn, tenants: list[dict]) -> None:
         except CaseError as e:
             st.error(str(e))
     st.caption("忘記密碼？請聯絡千早數位管理者，協助你重新申請帳號。")
-    back, register = st.columns(2)
-    back.button("返回入口", on_click=_go, args=("home",))
-    register.button("申請員工帳號", on_click=_go, args=("register",))
+    if register_open:
+        back, register = st.columns(2)
+        back.button("返回入口", on_click=_go, args=("home",))
+        register.button("申請員工帳號", on_click=_go, args=("register",))
+    else:
+        st.button("返回入口", on_click=_go, args=("home",))
 
 
-def _register(conn, tenants: list[dict]) -> None:
+def _register(conn, tenants: list[dict], register_open: bool) -> None:
     st.header("申請員工帳號")
+    if not register_open:   # 伺服器端 A.register 也會拒絕，這裡只是不顯示表單
+        st.info(A.REGISTRATION_CLOSED + "。")
+        st.button("返回入口", on_click=_go, args=("home",))
+        return
     st.caption("請填寫公司登記的姓名。千早數位管理者確認並開通後，即可使用員工帳號登入。")
     if not tenants:
         st.warning("目前沒有試用公司。")
@@ -144,8 +155,8 @@ def _register(conn, tenants: list[dict]) -> None:
                         raise CaseError("請輸入你的姓名")
                     if password != again:
                         raise CaseError("兩次輸入的密碼不一致")
-                    A.register(conn, tenant_id, name, username, password)
-                    st.session_state[_FLASH] = "開通申請已送出。請等千早數位管理者開通後，再使用員工帳號登入。"
+                    st.session_state[_FLASH] = A.register(conn, tenant_id, name, username, password,
+                                                          open_registration=register_open)
                     st.session_state[_VIEW] = "login"
                     st.rerun()
                 except CaseError as e:

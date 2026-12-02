@@ -69,7 +69,7 @@ npm run dev
 npm test
 ```
 
-`npm install` 透過 uv 準備 Python 3.12 與 `requirements.txt` 的依賴。`npm run dev` 啟動後，開啟 http://127.0.0.1:8501，按 Ctrl+C 停止伺服器。`npm test` 可在另一個終端機執行。
+`npm install` 透過 uv 準備 Python 3.12 與依賴（執行用 `requirements.txt`，測試另加 `requirements-dev.txt`）。`npm run dev` 啟動後，開啟 http://127.0.0.1:8501，按 Ctrl+C 停止伺服器。`npm test` 可在另一個終端機執行。
 
 也可以直接用 Python 啟動：
 
@@ -80,7 +80,7 @@ git clone <本 repo 網址>
 cd case-quote-system
 python -m venv .venv
 source .venv/bin/activate          # Windows：.venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt     # 要跑測試時改裝 requirements-dev.txt（含 pytest）
 streamlit run app.py               # 瀏覽器開啟 http://localhost:8501
 ```
 
@@ -160,8 +160,10 @@ python scripts/demo_quotes_1014.py         # 需先跑 replay_1014.py；輸出�
 
 **使用者**
 
-1. 在登入頁按「申請員工帳號」，選公司並輸入登記姓名，設定帳號（3 到 32 個字元：英文字母、數字、`_`、`.`、`-`，不分大小寫）和密碼（至少 8 個字元）。
-2. 等系統管理者開通後登入。職務一律依人員名單決定，註冊時不能自選。
+1. 公開註冊**預設關閉**：登入頁沒有「申請員工帳號」，帳號由千早數位管理者建立（雲端用 Secrets 預建，見下方「雲端部署」；本機用下方指令）。
+2. 只有設定 `CASEMGR_REGISTRATION=open` 時才開放註冊（僅限本機或內部示範，**雲端不要開**）：在登入頁按「申請員工帳號」，選公司並輸入登記姓名，設定帳號（3 到 32 個字元：英文字母、數字、`_`、`.`、`-`，不分大小寫）和密碼（至少 8 個字元），等系統管理者開通後登入。職務一律依人員名單決定，註冊時不能自選。
+   - 本機設定：PowerShell 用 `$env:CASEMGR_REGISTRATION="open"`，或寫進本機 `.streamlit/secrets.toml`（已被 gitignore）一行 `CASEMGR_REGISTRATION = "open"`。只有 `open`（不分大小寫）有效，未設定或其他值一律關閉。
+   - 註冊時若名單沒有此人、此人已有帳號或申請、帳號已被使用，畫面都只顯示同一句「申請已收到…」且不寫入資料，避免從回應探測名單與帳號；請管理者以名單與開通清單為準。
 
 **系統管理者（千早數位）**
 
@@ -186,11 +188,13 @@ python scripts/accounts.py hash              # 產生雜湊，設為環境變數
 - 密碼以 PBKDF2-SHA256 加鹽雜湊保存，不存明碼；異動紀錄不含密碼。
 - 同一帳號連續輸錯 5 次暫停登入 15 分鐘；管理者密碼同樣計算，不分公司。
 - 離職（從人員名單移除）或帳號停用後，已登入的畫面在下一次操作時就會登出。
-- 註冊頁在登入前會列出各公司的人員姓名。系統對外開放前請評估是否可接受。
+- 註冊頁不列出人員姓名，但 repo 是公開的，`config/試用客戶設定.xlsx` 的名單與公司資料本身已公開，不要把名單視為機密；對外開放前請評估是否可接受。
+- 帳號格式不符的登入嘗試（含 `#admin`）直接回「帳號或密碼錯誤」，不記錄、不算雜湊；登入嘗試紀錄只保留 24 小時。
+- **已知殘餘風險**：直接對 `/admin` 連續輸錯管理者密碼 5 次，仍會鎖定管理者 15 分鐘（管理者鎖定不分來源）。緩解方式是限制雲端網址的檢視者（Streamlit Community Cloud 的 App 分享設定只開給指定的人），並先不要放真實客戶資料。
 
 試用公司代碼：`LY`（聆悅）、`NX`（霓汐）、`MQ`（木七）。人員姓名讀 `config/試用客戶設定.xlsx` 的名單；名單上移除的人會改為離職，不能再登入或核准。
 
-**雲端部署**（Streamlit Community Cloud，無法執行指令）：在本機用 `python scripts/accounts.py hash` 產生雜湊，貼到 App 的 Secrets。資料庫重建後帳號會依 Secrets 重新建立。
+**雲端部署**（Streamlit Community Cloud，無法執行指令）：註冊預設關閉，**不要在雲端設定 `CASEMGR_REGISTRATION`**。試用人員由管理者預建帳號：每人在本機用 `python scripts/accounts.py hash` 輸入他自己設定的密碼並取得雜湊（密碼與雜湊不要放進 repo、聊天或文件），貼到 App 的 Secrets 的 `[accounts."公司代碼.姓名"]`（姓名要和人員名單完全相同）。套用後帳號直接是已開通狀態；資料庫重建後帳號會依 Secrets 重新建立。雲端網址請限制檢視者，先不要放真實客戶資料。
 
 ```toml
 CASEMGR_ADMIN_PASSWORD_HASH = "pbkdf2_sha256$..."
@@ -223,6 +227,7 @@ Secrets 只收雜湊，不收明碼；不要把雜湊或密碼寫進 repo。
 ## 測試
 
 ```bash
+pip install -r requirements-dev.txt   # 內含 requirements.txt 與 pytest
 pytest -q
 ```
 

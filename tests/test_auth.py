@@ -31,7 +31,7 @@ def tid(conn, code):
 
 
 def apply(conn, name="主管B", username="boss.b", password=PW, tenant="nixi"):
-    A.register(conn, tid(conn, tenant), name, username, password)
+    A.register(conn, tid(conn, tenant), name, username, password, open_registration=True)
     return next(a for a in A.list_accounts(conn) if a["username"] == username.strip().lower())
 
 
@@ -79,24 +79,116 @@ def test_register_waits_for_approval(conn):
 ])
 def test_register_rejects_bad_input(conn, username, password):
     with pytest.raises(C.CaseError):
-        A.register(conn, tid(conn, "nixi"), "主管B", username, password)
+        A.register(conn, tid(conn, "nixi"), "主管B", username, password, open_registration=True)
     assert A.list_accounts(conn) == []
 
 
 def test_register_only_listed_active_staff_once(conn):
     t = tid(conn, "nixi")
-    with pytest.raises(C.CaseError, match="名單"):
-        A.register(conn, t, "路人甲", "stranger", PW)
-    with pytest.raises(C.CaseError, match="名單"):
-        A.register(conn, tid(conn, "muqi"), "主管B", "crossco", PW)      # 別家公司的姓名
+    reg = lambda *a: A.register(conn, *a, open_registration=True)
+    assert reg(t, "路人甲", "stranger", PW) == A.REGISTER_ACK            # 名單沒有：不寫入
+    assert reg(tid(conn, "muqi"), "主管B", "crossco", PW) == A.REGISTER_ACK   # 別家公司的姓名
+    assert A.list_accounts(conn) == []
     apply(conn)
-    with pytest.raises(C.CaseError, match="已有帳號"):
-        A.register(conn, t, "主管B", "second", PW)                       # 不能蓋掉別人的申請
-    with pytest.raises(C.CaseError, match="已被使用"):
-        A.register(conn, t, "業務B", "BOSS.B", PW)                       # 帳號不分大小寫、全系統唯一
+    assert reg(t, "主管B", "second", PW) == A.REGISTER_ACK               # 不能蓋掉別人的申請
+    assert reg(t, "業務B", "BOSS.B", PW) == A.REGISTER_ACK               # 帳號不分大小寫、全系統唯一
+    assert [a["username"] for a in A.list_accounts(conn)] == ["boss.b"]
     conn.execute("UPDATE staff SET active=0 WHERE name='業務B'")
-    with pytest.raises(C.CaseError, match="名單"):
-        A.register(conn, t, "業務B", "sales.b", PW)
+    assert reg(t, "業務B", "sales.b", PW) == A.REGISTER_ACK
+    assert [a["username"] for a in A.list_accounts(conn)] == ["boss.b"]
+
+
+def _snapshot(conn):
+    """所有會被註冊動到的資料：人員帳號欄位與異動紀錄筆數。"""
+    return ([tuple(r) for r in conn.execute("SELECT * FROM staff ORDER BY id")],
+            conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+
+
+def test_register_three_silent_cases_same_response_and_no_write(conn):
+    """名單無此人、此人已有申請、帳號已被使用：回應與成功申請一模一樣，且不寫入任何資料。"""
+    t = tid(conn, "nixi")
+    ok = A.register(conn, t, "主管B", "boss.b", PW, open_registration=True)
+    before = _snapshot(conn)
+    cases = [("路人甲", "stranger"), ("主管B", "second"), ("業務B", "boss.b")]
+    results = []
+    for name, user in cases:
+        try:
+            results.append(("ok", A.register(conn, t, name, user, PW, open_registration=True)))
+        except Exception as e:      # 不論例外型別，都要完全一致
+            results.append((type(e).__name__, str(e)))
+    assert results == [("ok", ok)] * 3 and ok == A.REGISTER_ACK
+    assert _snapshot(conn) == before
+    assert not any(w in ok for w in ("名單", "已有", "已被"))
+
+
+def test_register_closed_by_default_and_writes_nothing(conn):
+    t = tid(conn, "nixi")
+    before = _snapshot(conn)
+    for kw in ({}, {"open_registration": False}, {"open_registration": "open"}, {"open_registration": 1}):
+        with pytest.raises(C.CaseError) as e:
+            A.register(conn, t, "主管B", "boss.b", PW, **kw)
+        assert str(e.value) == A.REGISTRATION_CLOSED
+    assert _snapshot(conn) == before and A.list_accounts(conn) == []
+
+
+@pytest.mark.parametrize("value,expected", [
+    (None, False), ("", False), ("closed", False), ("true", False), ("1", False), (True, False), ("opened", False),
+    ("open", True), ("OPEN", True), ("  Open \n", True),
+])
+def test_registration_switch_parsing(value, expected):
+    assert A.registration_enabled(value) is expected
+
+
+def test_registration_switch_reads_env_default_closed(monkeypatch):
+    from casemgr import runtime
+    monkeypatch.delenv("CASEMGR_REGISTRATION", raising=False)
+    monkeypatch.setattr(runtime.st, "secrets", {})        # 沒有 Secrets 檔、也沒設環境變數
+    assert runtime.registration_open() is False
+    monkeypatch.setenv("CASEMGR_REGISTRATION", " OPEN ")
+    assert runtime.registration_open() is True
+    monkeypatch.setenv("CASEMGR_REGISTRATION", "yes")
+    assert runtime.registration_open() is False
+
+
+def test_register_user_input_errors_still_reported(conn):
+    t = tid(conn, "nixi")
+    with pytest.raises(C.CaseError, match="帳號需為"):
+        A.register(conn, t, "路人甲", "ab", PW, open_registration=True)    # 不論名單有無，格式錯誤照報
+    with pytest.raises(C.CaseError, match="密碼長度"):
+        A.register(conn, t, "路人甲", "stranger", "short", open_registration=True)
+
+
+def test_authenticate_rejects_bad_username_without_side_effects(conn, monkeypatch):
+    calls = []
+    real = A.hash_password
+    monkeypatch.setattr(A, "hash_password", lambda *a, **k: calls.append(1) or real(*a, **k))
+    monkeypatch.setattr(A, "verify_password", lambda *a, **k: calls.append(1) or False)
+    events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    for bad in ["#admin", "ab", "has space", "a" * 33, "有中文", "boss.b;x", " #ADMIN "]:
+        for _ in range(A.MAX_FAILS + 2):
+            assert failing(conn, bad, "wrong-password") == A.BAD_LOGIN       # 永遠是通用訊息，不會變成鎖定
+    assert calls == []
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events
+
+
+def test_staff_login_form_cannot_lock_admin(conn):
+    h = A.hash_password("admin-secret-1")
+    for _ in range(A.MAX_FAILS * 3):
+        failing(conn, "#admin", "wrong-password")
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts WHERE username=?", (A._ADMIN_KEY,)).fetchone()[0] == 0
+    assert A.verify_admin(conn, "admin-secret-1", h)
+
+
+def test_old_login_attempts_are_pruned(conn):
+    conn.executemany("INSERT INTO login_attempts (username, ok, at) VALUES (?,?,datetime('now', ?))",
+                     [("old.user", 0, "-25 hours"), ("old.user", 0, "-3 days"), ("recent", 0, "-23 hours")])
+    failing(conn, "someone", "wrong-password")
+    names = sorted(r["username"] for r in conn.execute("SELECT username FROM login_attempts"))
+    assert names == ["recent", "someone"]
+    conn.execute("INSERT INTO login_attempts (username, ok, at) VALUES ('#admin', 0, datetime('now','-2 days'))")
+    A.verify_admin(conn, "x", A.hash_password("admin-secret-1"))
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts WHERE at < datetime('now','-24 hours')").fetchone()[0] == 0
 
 
 def test_approval_checks_the_request_seen_on_screen(conn):
