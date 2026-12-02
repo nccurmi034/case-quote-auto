@@ -102,18 +102,26 @@ def _deliver(settings: MailSettings, msg: EmailMessage, recipients: list[str], k
         (d / f"{datetime.now():%Y%m%d-%H%M%S}-{safe}.eml").write_bytes(bytes(msg))
         return
     cls = smtplib.SMTP_SSL if settings.use_ssl else smtplib.SMTP
+    where = f"{settings.host}:{settings.port} {'SSL' if settings.use_ssl else 'STARTTLS'}"
+    stage = "連線"
     try:
         with cls(settings.host, settings.port, timeout=30) as s:
             if not settings.use_ssl:
+                stage = "STARTTLS"
                 s.starttls()
             if settings.user:
+                stage = "登入"
                 s.login(settings.user, settings.password)
+            stage = "送信"
             s.send_message(msg, to_addrs=recipients)
     except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPAuthenticationError,
             smtplib.SMTPConnectError, ConnectionRefusedError, socket.gaierror):
         raise  # 明確失敗：信沒有送出
     except (smtplib.SMTPServerDisconnected, socket.timeout, TimeoutError, smtplib.SMTPDataError) as exc:
-        raise SendUncertain(str(exc)) from exc
+        if stage in ("連線", "STARTTLS", "登入"):
+            # 還沒開始傳信件內容就斷線：信確定沒送出，可直接重試
+            raise RuntimeError(f"在「{stage}」階段斷線（{where}）：{exc}") from exc
+        raise SendUncertain(f"在「{stage}」階段斷線（{where}）：{exc}") from exc
 
 
 def send_mail(conn, settings: MailSettings, *, tenant_id: int, case_id: Optional[int], send_type: str,
