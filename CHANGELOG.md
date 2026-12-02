@@ -5,6 +5,8 @@
 
 ## 2026-12-02
 
+- **10:38** — **主管週報同步可讓多家共用一份試算表 (#12)** — Linnnj1207 (`695ae7a`)
+  - 異動檔案：`README.md`, `scripts/sync_weekly_report.py`, `tests/test_sync_weekly_report.py`
 - **10:24** — **主管週報同步：一次處理三家，新增展示模式 (#11)** — Linnnj1207 (`8c57173`)
   - 異動檔案：`.github/workflows/sync-weekly-report.yml`, `README.md`, `scripts/sync_weekly_report.py`, `tests/test_sync_weekly_report.py`
 - **09:58** — **合併 feature/auto-changelog：自動更新 CHANGELOG 與專案紀錄** — weifenglin (`4c6f7d6`)
