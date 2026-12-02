@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -66,8 +67,29 @@ def publish(spreadsheet_id, token, rows):
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urlopen(request, timeout=30) as response:
-        response.read()
+    try:
+        with urlopen(request, timeout=30) as response:
+            response.read()
+    except HTTPError as exc:
+        raise ValueError(_google_error(exc)) from None
+
+
+GOOGLE_HINTS = {
+    400: "Check that the spreadsheet has a tab named 主管週報.",
+    401: "Check the Workload Identity provider and service account variables.",
+    403: "Check that the spreadsheet is shared with the service account as an editor"
+         " and that the Google Sheets API is enabled.",
+    404: "Check SHEETS_SPREADSHEET_ID.",
+}
+
+
+def _google_error(exc):
+    try:
+        detail = json.loads(exc.read().decode("utf-8"))["error"]["message"]
+    except (ValueError, KeyError, TypeError, OSError):
+        detail = exc.reason
+    hint = GOOGLE_HINTS.get(exc.code, "")
+    return f"Google Sheets returned HTTP {exc.code}: {detail}. {hint}".strip()
 
 
 def main():

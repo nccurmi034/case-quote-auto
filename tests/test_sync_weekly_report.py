@@ -1,7 +1,9 @@
 from contextlib import closing
 from datetime import date
 import json
+from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 import pytest
@@ -51,3 +53,11 @@ def test_publish_writes_one_raw_batch_to_dedicated_tab():
         "valueInputOption": "RAW",
         "data": [{"range": "'主管週報'!A1:B2", "values": rows}],
     }
+
+
+def test_publish_explains_google_errors():
+    body = json.dumps({"error": {"message": "Unable to parse range: '主管週報'!A1:B2"}}).encode("utf-8")
+    error = HTTPError("https://sheets.googleapis.com", 400, "Bad Request", {}, BytesIO(body))
+    with patch("scripts.sync_weekly_report.urlopen", side_effect=error):
+        with pytest.raises(ValueError, match="HTTP 400: Unable to parse range.*tab named 主管週報"):
+            publish("test_sheet", "test_token", [["指標", "數值"], ["新案件數", 1]])
