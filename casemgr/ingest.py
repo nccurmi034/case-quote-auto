@@ -2,7 +2,7 @@
 
 - 電子報、自動回覆（含休假回覆）隔離，不建案。
 - 轉寄信取出原寄件人、原發送時間與原文計算指紋，同一封信被反覆轉寄只計一次。
-- 依寄件人信箱對到既有案件；對不到的放在「待歸案」，由業務指定或建立案件。
+- 依寄件人信箱或內文提到的公司名對到既有案件（規則見 autoassign.py，只有高信心才自動歸入）；其餘放在「待歸案」，附建議由業務確認。
 - 文字檔的來源類型與日期從檔名與內容讀（筆記_<業務>_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」），
   相對日期要以發言日推算，不能用匯入當天（逐字稿 [02:08]）。
 - 可直接上傳題目的素材 zip；只匯入資料夾名稱與目前試用公司相同的檔案。
@@ -10,17 +10,23 @@
 from __future__ import annotations
 
 import re
+import json
 from datetime import date, datetime
 from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Optional
 
+from .autoassign import Suggestion, _clip, suggest_assignment
 from .cases import CaseError, find_or_create_case, get_case, log_event, normalize_email, register_source
 from .config import Config
 
 _AUTO_SUBJECT = re.compile(r"自動回覆|自动回复|休假|不在辦公室|out of (the )?office|automatic reply|auto(-| )?reply", re.I)
-_FWD_MARK = re.compile(r"-{2,}\s*(Forwarded message|原始郵件|轉寄郵件|轉寄的郵件|Original Message)\s*-{2,}", re.I)
+# 量詞都設上限，避免數十萬個連續連字號或空白造成二次方時間
+_FWD_MARK = re.compile(r"-{2,20}\s{0,20}(Forwarded message|原始郵件|轉寄郵件|轉寄的郵件|Original Message)\s{0,20}-{2,20}", re.I)
+MAX_FILE_BYTES = 2 * 1024 * 1024          # 單一檔案上限
+MAX_ZIP_FILES = 500                       # zip 內最多處理的檔案數
+MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024    # zip 解壓後總量上限
 _HDR = re.compile(r"^\s*(From|寄件者|寄件人|Date|Sent|日期|傳送時間|Subject|主旨|To|收件者)\s*[:：]\s*(.*)$", re.I)
 
 
@@ -112,11 +118,35 @@ def text_meta(filename: str, text: str, base: date) -> tuple[Optional[str], Opti
     return kind, dt if dt <= base else date(base.year - 1, mo, d)
 
 
-def _case_by_email(conn, tenant_id: int, email: str):
-    if not email:
-        return None
-    return conn.execute("SELECT * FROM cases WHERE tenant_id=? AND contact_email=? AND stage != '未成交'"
-                        " ORDER BY id DESC LIMIT 1", (tenant_id, email)).fetchone()
+AUTO_ACTOR = "系統自動"
+
+
+def _auto_assign_note(sug: Suggestion) -> str:
+    """寄件人信箱對上窗口信箱是既有行為，維持原本的結果文字；其他線索才在結果中說明原因。"""
+    by_sender_email = bool(sug.reasons) and sug.reasons[0].startswith("寄件人信箱")
+    return "已歸入既有案件" if by_sender_email else f"已自動歸入既有案件（{sug.reason_text()}）"
+
+
+def _log_auto_assign(conn, tenant_id: int, sug: Suggestion, source_id: int, ref: str, importer: str) -> None:
+    """自動歸案要留痕：異動紀錄的操作者是「系統自動」，並記下匯入者與判斷原因。"""
+    log_event(conn, tenant_id, sug.case_id, "來源歸案", AUTO_ACTOR, source_id=source_id, ref=ref,
+              auto=True, confidence=sug.confidence, rule=sug.rule, reasons=sug.reasons, imported_by=importer)
+    conn.commit()
+
+
+def suggest_for_source(conn, tenant_id: int, row, cfg: Optional[Config] = None) -> Suggestion:
+    """對一筆已入庫的來源（待歸案畫面用）即時計算歸案建議。
+    舊資料沒有 sender 欄位值時，客戶來信會再從本文的轉寄標頭找原寄件人。"""
+    keys = row.keys() if hasattr(row, "keys") else []
+    sender = (row["sender"] if "sender" in keys else None) or ""
+    body = row["body"] or ""
+    body = _clip(body)   # 與 suggest_assignment 同上限：畫面每次重繪都會呼叫，不能處理超長全文
+    fwd = _split_forward(body) if row["kind"] == "客戶來信" else None
+    if not sender and fwd:
+        sender = fwd["sender"]
+    # 客戶來信是外部來信；內文有轉寄標頭時，寄件人無法驗證（只信外層真實 From，而外層 From 沒有存）
+    return suggest_assignment(conn, tenant_id, body=body, sender=sender, cfg=cfg,
+                              external_mail=row["kind"] == "客戶來信", sender_verified=fwd is None)
 
 
 def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes, actor: str,
@@ -124,6 +154,9 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
                 base_date: Optional[date] = None) -> dict:
     """匯入一個檔案，回傳 {"檔案", "結果", "案件", "來源ID"}。"""
     res = {"檔案": filename, "結果": "", "案件": "", "來源ID": None}
+    if len(content) > MAX_FILE_BYTES:
+        res["結果"] = f"檔案過大（上限 {MAX_FILE_BYTES // 1024 // 1024} MB），未匯入"
+        return res
     if filename.lower().endswith(".eml"):
         m = parse_eml(content)
         if m["noise"]:
@@ -132,7 +165,12 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
             conn.commit()
             return res
         orig = m["forwarded"] or {"sender": m["sender"], "sent_at": m["sent_at"], "body": m["body"]}
-        case = _case_by_email(conn, tenant_id, orig["sender"]) or _case_by_email(conn, tenant_id, m["sender"])
+        # 轉寄信：原寄件人是主要線索，轉寄人信箱只是弱線索（最多 medium，不自動歸入）
+        # 外部來信：只信外層真實 From。轉寄信的原寄件人來自內文標頭、可偽造，所以不當高信心依據
+        sug = suggest_assignment(conn, tenant_id, body=m["body"], sender=orig["sender"],
+                                 forwarder=m["sender"] if m["forwarded"] else "", cfg=cfg,
+                                 external_mail=True, sender_verified=not m["forwarded"])
+        case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
         sid, dup = register_source(conn, tenant_id, case["id"] if case else None, "客戶來信",
                                    m["received_on"] or text_date or base_date or date.today(), m["body"], ref=filename,
                                    sender=orig["sender"], sent_at=orig["sent_at"], body_for_fingerprint=orig["body"],
@@ -141,7 +179,11 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         if dup:
             res["結果"] = "重複轉寄，已保存紀錄但只計一次"
         else:
-            res["結果"] = "已歸入既有案件" if case else f"待歸案（寄件人 {orig['sender'] or '不明'}）"
+            res["結果"] = _auto_assign_note(sug) if case else f"待歸案（寄件人 {orig['sender'] or '不明'}）"
+            if not case and sug.confidence != "low":
+                res["結果"] += f"，建議信心「{sug.label}」：{sug.reason_text()}"
+            if case:
+                _log_auto_assign(conn, tenant_id, sug, sid, filename, actor)
         res["案件"] = case["case_no"] if case else ""
         return res
     if filename.lower().endswith((".txt", ".md")):
@@ -152,8 +194,18 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         if said_on is None:
             res["結果"] = "無法從檔名或內容判斷日期，請在畫面指定日期後再匯入"
             return res
-        sid, dup = register_source(conn, tenant_id, None, kind, said_on, text, ref=filename)
-        res.update({"來源ID": sid, "結果": ("重複檔案，只計一次" if dup else "待歸案") + f"（{kind}，{said_on}）"})
+        # 業務筆記、逐字稿是內部人員上傳（external_mail=False）；內文若貼了外部來信標頭，suggest_assignment 會自動視為外部來信
+        sug = suggest_assignment(conn, tenant_id, body=text, cfg=cfg, external_mail=False, sender_verified=False)
+        case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
+        sid, dup = register_source(conn, tenant_id, case["id"] if case else None, kind, said_on, text, ref=filename)
+        if dup:
+            note = "重複檔案，只計一次"
+        elif case:
+            note = _auto_assign_note(sug)
+            _log_auto_assign(conn, tenant_id, sug, sid, filename, actor)
+        else:
+            note = "待歸案" + (f"，建議信心「{sug.label}」：{sug.reason_text()}" if sug.confidence != "low" else "")
+        res.update({"來源ID": sid, "結果": f"{note}（{kind}，{said_on}）", "案件": case["case_no"] if case else ""})
         return res
     res["結果"] = "不支援的檔案格式（請用 .eml、.txt）"
     return res
@@ -169,6 +221,7 @@ def ingest_zip(conn, cfg: Config, tenant_id: int, content: bytes, actor: str,
     tenant = get_tenant(conn, tenant_id)
     others = {t["name"] for t in cfg.tenants} - {tenant["name"]}
     out = []
+    total = 0
     with zipfile.ZipFile(io.BytesIO(content)) as z:
         for info in z.infolist():
             name = info.filename
@@ -184,7 +237,17 @@ def ingest_zip(conn, cfg: Config, tenant_id: int, content: bytes, actor: str,
                 continue
             if not parts[-1].lower().endswith((".eml", ".txt", ".md")):
                 continue
-            out.append(ingest_file(conn, cfg, tenant_id, "/".join(parts), z.read(info), actor, base_date=base_date))
+            label = "/".join(parts)
+            if len(out) >= MAX_ZIP_FILES:
+                out.append({"檔案": label, "結果": f"zip 檔案數超過上限 {MAX_ZIP_FILES}，其餘未匯入", "案件": "", "來源ID": None})
+                break
+            if info.file_size > MAX_FILE_BYTES or total + info.file_size > MAX_ZIP_TOTAL_BYTES:
+                out.append({"檔案": label, "結果": "檔案過大或 zip 解壓總量超過上限，未匯入", "案件": "", "來源ID": None})
+                continue
+            with z.open(info) as fh:
+                data = fh.read(MAX_FILE_BYTES + 1)     # 不信任宣告的大小，實際讀取也設上限
+            total += len(data)
+            out.append(ingest_file(conn, cfg, tenant_id, label, data, actor, base_date=base_date))
     return out
 
 
@@ -211,3 +274,72 @@ def assign_source(conn, tenant_id: int, source_id: int, actor: str, case_id: Opt
     log_event(conn, tenant_id, case_id, "來源歸案", actor, source_id=source_id, ref=src["ref"])
     conn.commit()
     return case_id
+
+
+# ---------- 解除歸案 ----------
+
+def case_sources(conn, tenant_id: int, case_id: int) -> list[dict]:
+    """某案件底下的來源（不含重複轉寄列），並標示是否為「系統自動歸入」（以該來源最後一筆歸案紀錄判斷）。"""
+    get_case(conn, tenant_id, case_id)
+    last: dict = {}
+    for ev in conn.execute("SELECT actor, detail FROM events WHERE tenant_id=? AND case_id=? AND kind='來源歸案'"
+                           " ORDER BY id", (tenant_id, case_id)):
+        try:
+            last[json.loads(ev["detail"]).get("source_id")] = ev["actor"]
+        except (ValueError, AttributeError):
+            continue
+    rows = conn.execute("SELECT * FROM sources WHERE tenant_id=? AND case_id=? AND duplicate_of IS NULL"
+                        " ORDER BY received_on, id", (tenant_id, case_id)).fetchall()
+    return [dict(r) | {"auto": last.get(r["id"]) == AUTO_ACTOR} for r in rows]
+
+
+def unassign_source(conn, tenant_id: int, source_id: int, actor: str) -> int:
+    """解除歸案：把來源（與其重複轉寄列）放回待歸案。回傳原案件 ID。
+
+    - 只能處理本公司、且已歸案的來源；重複轉寄列會改處理它的原始來源。
+    - 該來源已產生、尚未被確認值採用的候選值會一併作廢（刪除）並寫進異動紀錄；
+      只要有任何一筆候選值已被「需求確認」採用，就整個擋住並說明，避免確認值默默失去來源。
+    """
+    src = conn.execute("SELECT * FROM sources WHERE id=? AND tenant_id=?", (source_id, tenant_id)).fetchone()
+    if src is None:
+        raise CaseError("找不到來源，或無權處理其他公司的來源")
+    if src["duplicate_of"] is not None:
+        return unassign_source(conn, tenant_id, src["duplicate_of"], actor)
+    if src["case_id"] is None:
+        raise CaseError("這份來源目前沒有歸案")
+    case_id = src["case_id"]
+    cands = conn.execute("SELECT id, field FROM candidates WHERE source_id=?", (source_id,)).fetchall()
+    used = [c for c in cands if conn.execute("SELECT 1 FROM requirements WHERE candidate_id=?", (c["id"],)).fetchone()]
+    if used:
+        raise CaseError("這份來源的內容已被需求確認採用（欄位：" + "、".join(sorted({c["field"] for c in used}))
+                        + "），不能直接解除歸案；請先到「需求確認與補件」重新確認這些欄位，或請主管處理。")
+    conn.execute("DELETE FROM candidates WHERE source_id=?", (source_id,))
+    conn.execute("UPDATE sources SET case_id=NULL WHERE id=? OR duplicate_of=?", (source_id, source_id))
+    log_event(conn, tenant_id, case_id, "撤銷歸案", actor, source_id=source_id, ref=src["ref"], from_case_id=case_id,
+              voided_candidates=[c["field"] for c in cands])
+    conn.commit()
+    return case_id
+
+
+def unassigned_source_ids(conn, tenant_id: int) -> set:
+    """曾被「解除歸案」的來源 ID（本公司）。畫面用來提醒：這份來源曾經歸錯，再歸案前要多確認一次。"""
+    ids = set()
+    for ev in conn.execute("SELECT detail FROM events WHERE tenant_id=? AND kind='撤銷歸案'", (tenant_id,)):
+        try:
+            ids.add(json.loads(ev["detail"]).get("source_id"))
+        except (ValueError, AttributeError):
+            continue
+    return ids
+
+
+def cases_signature(conn, tenant_id: int) -> str:
+    """本公司案件與別名的指紋：案件或別名有變，歸案建議的快取就要失效。"""
+    import hashlib
+    h = hashlib.sha256()
+    for r in conn.execute("SELECT id, company_norm, contact_email, stage, needs_review FROM cases WHERE tenant_id=?"
+                          " ORDER BY id", (tenant_id,)):
+        h.update(repr(tuple(r)).encode())
+    for r in conn.execute("SELECT alias_norm, company_norm FROM company_aliases WHERE tenant_id=? ORDER BY alias_norm",
+                          (tenant_id,)):
+        h.update(repr(tuple(r)).encode())
+    return h.hexdigest()

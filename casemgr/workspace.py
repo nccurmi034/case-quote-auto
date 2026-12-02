@@ -16,7 +16,9 @@ from casemgr.backup import make_backup
 from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.extraction import import_candidates
-from casemgr.ingest import assign_source, ingest_file, ingest_zip, unassigned_sources
+from casemgr.autoassign import safe_text
+from casemgr.ingest import (assign_source, case_sources, cases_signature, ingest_file, ingest_zip, suggest_for_source,
+                            unassign_source, unassigned_source_ids, unassigned_sources)
 from casemgr.xlsx_config import validate_and_save, validate_and_save_tenants
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import PREVIEW, MailSettings
@@ -28,6 +30,7 @@ from casemgr.ui import page_heading
 from casemgr.workflow import resolve_uncertain, send_followup, send_quote
 
 CFG = app_config()
+_PENDING_MAX = 50   # 待歸案畫面一次最多顯示幾筆（每筆都要即時算建議）
 conn = get_conn()
 MAIL = MailSettings.from_env()
 
@@ -113,7 +116,7 @@ def case_picker(key):
         st.button("登錄一筆新詢價", on_click=open_page, args=("新增來源",), type="primary")
         st.stop()
     return st.selectbox("案件", rows, key=key,
-                        format_func=lambda r: f"{r['case_no']}　{r['company_name']}　[{r['stage']}]")
+                        format_func=lambda r: safe_text(f"{r['case_no']}　{r['company_name']}　{r['stage']}"))
 
 
 # ---------- 案件總覽 ----------
@@ -159,7 +162,7 @@ if page == "案件總覽":
     if review:
         st.subheader("待人工核對歸案")
         for r in review:
-            with st.expander(f"{r['case_no']} {r['company_name']}：{r['review_note']}"):
+            with st.expander(safe_text(f"{r['case_no']} {r['company_name']}：{r['review_note']}")):
                 owner = st.text_input("指定負責業務", key=f"o{r['id']}")
                 note = st.text_input("核對說明", key=f"n{r['id']}")
                 if st.button("完成核對", key=f"b{r['id']}"):
@@ -299,6 +302,21 @@ elif page == "需求確認與補件":
                 except C.CaseError as e:
                     st.error(str(e))
 
+    srcs = case_sources(conn, TID, case["id"])
+    if srcs:
+        with st.expander(f"此案件的來源（{len(srcs)}）與解除歸案"):
+            st.caption("歸錯案時，可把來源放回待歸案。尚未被需求確認採用的候選值會一併作廢；已被採用的會擋住並提示。")
+            for srow in srcs:
+                tag = "　【系統自動歸入】" if srow["auto"] else ""
+                st.text(f"{srow['received_on']}　{srow['kind']}　{safe_text(srow['ref'] or '')}{tag}")
+                ok = st.checkbox("確認要解除這份來源的歸案（已手動擷取、尚未被需求確認採用的候選值會被刪除）", key=f"uok{srow['id']}")
+                if st.button("解除歸案", key=f"ub{srow['id']}", disabled=not ok):
+                    try:
+                        unassign_source(conn, TID, srow["id"], ACTOR)
+                        st.rerun()
+                    except C.CaseError as e:
+                        st.error(str(e))
+
     st.subheader("階段推進")
     st.write(f"目前階段：**{case['stage']}**")
     c1, c2 = st.columns(2)
@@ -387,7 +405,7 @@ elif page == "核准與寄送":
         st.info("目前沒有報價版本。")
     for q in qs:
         roles = "、".join(json.loads(q["required_roles"]))
-        with st.expander(f"{q['quote_no'] or ''}　{q['company_name']}　未稅 {q['price_ex_tax']:,}　[{q['status']}]",
+        with st.expander(safe_text(f"{q['quote_no'] or ''}　{q['company_name']}　未稅 {q['price_ex_tax']:,}　{q['status']}"),
                          expanded=q["status"] in ("待送核", "待加簽", "已核准")):
             st.write(f"毛利率 {float(q['margin']):.2%}，底價 {q['floor_ex_tax']:,}，含稅 {q['total_incl_tax']:,}，需核准：{roles}")
             appr = conn.execute("SELECT role, approver, decision, note, at FROM approvals WHERE quote_id=?", (q["id"],)).fetchall()
@@ -443,7 +461,8 @@ elif page == "核准與寄送":
 
 # ---------- 素材匯入 ----------
 elif page == "素材匯入":
-    st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；依寄件人信箱對到既有案件，對不到的放在下方待歸案。")
+    st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；寄件人信箱對上窗口信箱、或內文公司名稱明確唯一的，才會自動歸入既有案件；"
+               "其餘放在下方待歸案，並附規則建議供確認（不會自動歸入）。")
     st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
                "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
     c1, c2 = st.columns(2)
@@ -462,21 +481,72 @@ elif page == "素材匯入":
     pending = unassigned_sources(conn, TID)
     st.subheader(f"待歸案來源（{len(pending)}）")
     cases_ = [dict(r) for r in conn.execute("SELECT id, case_no, company_name FROM cases WHERE tenant_id=? ORDER BY id DESC", (TID,))]
-    for srow in pending:
-        with st.expander(f"{srow['received_on']}　{srow['kind']}　{srow['ref'] or ''}" + ("　⚠️可疑" if srow["suspicious"] else "")):
+    if len(pending) > _PENDING_MAX:
+        st.info(f"待歸案較多，只顯示前 {_PENDING_MAX} 筆；其餘請先處理上面這些。")
+    # 建議是即時用規則算的（不寫入資料庫）；結果暫存在本次登入的 session，key 含公司、來源內容指紋與案件狀態指紋，
+    # 案件或別名有變就失效重算，不會每次重繪都重算，也不會跨使用者或跨公司共用
+    aa_cache = st.session_state.setdefault("_aa_cache", {})
+    if len(aa_cache) > 300:
+        aa_cache.clear()
+    sig = cases_signature(conn, TID)
+    redo_ids = unassigned_source_ids(conn, TID)
+    for srow in pending[:_PENDING_MAX]:
+        ck = (TID, srow["id"], srow["fingerprint"], srow["sender"], len(srow["body"] or ""), sig)
+        if ck not in aa_cache:
+            aa_cache[ck] = suggest_for_source(conn, TID, srow, CFG)
+        sug = aa_cache[ck]
+        redo = srow["id"] in redo_ids      # 曾被解除歸案：再歸案前多確認一次
+        mark = f"【{sug.label}】" if sug.confidence != "low" else ""
+        with st.expander(f"{mark}{srow['received_on']}　{srow['kind']}　{safe_text(srow['ref'] or '')}" + ("　⚠️可疑" if srow["suspicious"] else "")):
             if srow["suspicious"]:
                 st.error(f"可疑：{srow['suspicious_reason']}（信中指令不會執行）")
             st.text(srow["body"][:2000])
-            mode = st.radio("歸案方式", ["歸入既有案件", "建立新案件"], key=f"m{srow['id']}", horizontal=True)
+            opts, mode_idx = cases_, 0
+            if sug.confidence != "low":
+                st.markdown(f"**建議信心：{sug.label}**")
+                for why in sug.reasons:
+                    st.text("・" + why)   # 原因含來源內容抽出的名稱，用純文字顯示，不會被當成連結或圖片
+                cand_ids = [c["case_id"] for c in sug.candidates]
+                if sug.action == "assign_existing":
+                    # 建議的案件排最前面並預選；多筆候選時只把候選排前面，由業務自己選
+                    opts = [c for c in cases_ if c["id"] in cand_ids] + [c for c in cases_ if c["id"] not in cand_ids]
+                    if sug.case_id is not None:
+                        opts = sorted(opts, key=lambda c: c["id"] != sug.case_id)
+                elif sug.action == "create_new":
+                    mode_idx = 1
+                    if sug.candidates:
+                        st.text("名稱相近的既有案件：" + "、".join(safe_text(f"{c['case_no']} {c['company']}") for c in sug.candidates))
+                redo_ok = True
+                if redo:
+                    st.warning("此來源曾被解除歸案（先前可能歸錯），請確認後再歸案。")
+                    redo_ok = st.checkbox("我已確認這次歸案是對的", key=f"rk{srow['id']}")
+                btn_type = "secondary" if redo else "primary"     # 曾被解除歸案的不用主色、不能一鍵按回
+                if sug.action == "assign_existing" and sug.case_id is not None:
+                    if st.button(f"採用建議：歸入 {safe_text(sug.case_no)} {safe_text(sug.company)}", key=f"ad{srow['id']}",
+                                 type=btn_type, disabled=not redo_ok):
+                        try:
+                            assign_source(conn, TID, srow["id"], ACTOR, case_id=sug.case_id); st.rerun()
+                        except C.CaseError as e:
+                            st.error(str(e))
+                elif sug.action == "create_new":
+                    if st.button(f"採用建議：建立新案件「{safe_text(sug.company)}」", key=f"ad{srow['id']}", type=btn_type,
+                                 disabled=not redo_ok):
+                        try:
+                            assign_source(conn, TID, srow["id"], ACTOR, company=sug.company,
+                                          contact_email=sug.contact_email); st.rerun()
+                        except C.CaseError as e:
+                            st.error(str(e))
+            mode = st.radio("歸案方式", ["歸入既有案件", "建立新案件"], index=mode_idx, key=f"m{srow['id']}", horizontal=True)
             try:
                 if mode == "歸入既有案件" and cases_:
-                    target = st.selectbox("案件", cases_, key=f"c{srow['id']}",
-                                          format_func=lambda r: f"{r['case_no']} {r['company_name']}")
+                    target = st.selectbox("案件", opts, key=f"c{srow['id']}",
+                                          format_func=lambda r: safe_text(f"{r['case_no']} {r['company_name']}"))
                     if st.button("歸案", key=f"b{srow['id']}"):
                         assign_source(conn, TID, srow["id"], ACTOR, case_id=target["id"]); st.rerun()
                 else:
-                    comp = st.text_input("客戶公司", key=f"co{srow['id']}")
-                    em = st.text_input("登記信箱（沒有可留空）", key=f"em{srow['id']}")
+                    comp = st.text_input("客戶公司", value=sug.company if sug.action == "create_new" else "", key=f"co{srow['id']}")
+                    em = st.text_input("登記信箱（沒有可留空）", value=sug.contact_email if sug.action == "create_new" else "",
+                                       key=f"em{srow['id']}")
                     if st.button("建立並歸案", key=f"nb{srow['id']}"):
                         assign_source(conn, TID, srow["id"], ACTOR, company=comp, contact_email=em); st.rerun()
             except C.CaseError as e:
@@ -537,7 +607,7 @@ elif page == "歷史匯入":
                                     "核准": h["approval"] or "", "未稅": h["price_ex_tax"], "異常": h["anomaly"] or "",
                                     "已處理": h["fixed_on"] or ""} for h in hist]), hide_index=True, use_container_width=True)
         for h in [x for x in hist if x["anomaly"] and not x["fixed_on"]]:
-            with st.expander(f"處理歷史異常：{h['quote_no']} {h['company_name']}"):
+            with st.expander(safe_text(f"處理歷史異常：{h['quote_no']} {h['company_name']}")):
                 note = st.text_input("處理說明（原紀錄保留不改）", key=f"hf{h['id']}")
                 if st.button("標記已處理", key=f"hb{h['id']}"):
                     try:

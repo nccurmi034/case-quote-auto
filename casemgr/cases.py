@@ -42,6 +42,15 @@ def normalize_email(email: Optional[str]) -> Optional[str]:
     return e or None
 
 
+_SAFE_EMAIL = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+
+def safe_email(email: Optional[str]) -> Optional[str]:
+    """嚴格白名單信箱：只允許常見字元、長度 <= 254；不合格一律回 None（外部來源的信箱要用這個驗）。"""
+    e = normalize_email(email)
+    return e if e and len(e) <= 254 and _SAFE_EMAIL.match(e) else None
+
+
 def log_event(conn, tenant_id: int, case_id: Optional[int], kind: str, actor: str, **detail) -> None:
     conn.execute(
         "INSERT INTO events (tenant_id, case_id, kind, actor, detail) VALUES (?,?,?,?,?)",
@@ -177,9 +186,9 @@ def register_source(conn, tenant_id: int, case_id: Optional[int], kind: str, rec
     flags = detect_suspicious(body, suspicious_patterns) if kind == "客戶來信" else []
     cur = conn.execute(
         "INSERT INTO sources (tenant_id, case_id, kind, ref, received_on, fingerprint, duplicate_of, body,"
-        " suspicious, suspicious_reason) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " suspicious, suspicious_reason, sender) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (tenant_id, case_id, kind, ref, received_on.isoformat(), fp, first["id"] if first else None, body,
-         int(bool(flags)), "、".join(flags) or None),
+         int(bool(flags)), "、".join(flags) or None, safe_email(sender)),
     )
     if flags and first is None:
         log_event(conn, tenant_id, case_id, "可疑來信", "系統", ref=ref, reasons=flags)
