@@ -50,7 +50,7 @@ class MailSettings:
         e = _Env(getter)
         return cls(mode=e.get("MAIL_MODE", "dryrun"), host=e.get("SMTP_HOST", ""),
                    port=int(e.get("SMTP_PORT", "587")), user=e.get("SMTP_USER", ""),
-                   password=e.get("SMTP_PASSWORD", ""), sender=e.get("MAIL_FROM", ""),
+                   password=e.get("SMTP_PASSWORD", "").replace(" ", ""), sender=e.get("MAIL_FROM", ""),
                    test_to=e.get("MAIL_TEST_TO", ""), outbox_dir=e.get("MAIL_OUTBOX_DIR", "data/outbox"),
                    use_ssl=e.get("SMTP_SSL", "") == "1")
 
@@ -63,6 +63,12 @@ class MailSettings:
             raise CaseError("請設定 SMTP_HOST")
         if self.mode in ("test", "live") and not self.sender:
             raise CaseError("請設定 MAIL_FROM（寄件人地址）")
+        if self.mode in ("test", "live"):
+            for name, val in (("SMTP_HOST", self.host), ("SMTP_USER", self.user), ("SMTP_PASSWORD", self.password),
+                              ("MAIL_FROM", self.sender), ("MAIL_TEST_TO", self.test_to)):
+                if val and not val.isascii():
+                    raise CaseError(f"{name} 含有中文或全形字元（可能還留著 <...> 佔位文字）；"
+                                    "請到 Secrets 改成實際的英數字內容")
 
 
 @dataclass

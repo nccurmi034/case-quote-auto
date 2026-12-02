@@ -113,3 +113,17 @@ def test_mail_settings_read_getter(monkeypatch):
     s = MailSettings.from_env({"MAIL_MODE": "test", "MAIL_TEST_TO": "a@b.c", "SMTP_HOST": "h", "SMTP_SSL": "1"}.get)
     assert (s.mode, s.test_to, s.host, s.use_ssl) == ("test", "a@b.c", "h", True)
     assert MailSettings.from_env().mode == "dryrun"
+
+
+def test_mail_settings_reject_non_ascii(monkeypatch):
+    import pytest
+    from casemgr.mailer import MailSettings
+    from casemgr.cases import CaseError
+    for k in ("MAIL_MODE", "SMTP_USER"):
+        monkeypatch.delenv(k, raising=False)
+    g = {"MAIL_MODE": "test", "MAIL_TEST_TO": "a@b.c", "SMTP_HOST": "h", "MAIL_FROM": "a@b.c",
+         "SMTP_USER": "<你的 Gmail>", "SMTP_PASSWORD": "abcd efgh ijkl mnop"}
+    s = MailSettings.from_env(g.get)
+    assert s.password == "abcdefghijklmnop"
+    with pytest.raises(CaseError, match="SMTP_USER"):
+        s.check()
