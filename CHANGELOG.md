@@ -5,6 +5,8 @@
 
 ## 2026-12-02
 
+- **10:24** — **主管週報同步：一次處理三家，新增展示模式 (#11)** — Linnnj1207 (`8c57173`)
+  - 異動檔案：`.github/workflows/sync-weekly-report.yml`, `README.md`, `scripts/sync_weekly_report.py`, `tests/test_sync_weekly_report.py`
 - **09:58** — **合併 feature/auto-changelog：自動更新 CHANGELOG 與專案紀錄** — weifenglin (`4c6f7d6`)
   - 異動檔案：`.github/workflows/update-changelog.yml`, `.olympus/decisions.md`, `.olympus/drafts/2026-12-02-組員通知與雲端檢查清單.md`, `.olympus/plans/2026-12-02-今日工作企劃書.md`, `.olympus/reports/2026-12-02-測試與變更紀錄審查.md`, `.olympus/reports/2026-12-02-資安修補紀錄.md`, `.olympus/reports/2026-12-02-資安審查報告.md`, `.olympus/reports/2026-12-02-資安補丁複驗報告.md`, `CHANGELOG.md`, `README.md`, `scripts/update_changelog.py`, `tests/test_update_changelog.py`
 - **09:58** — **合併 claude/project-thread：整間坪數待確認、週報同步錯誤提示** — weifenglin (`453e722`)
