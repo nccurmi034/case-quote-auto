@@ -5,6 +5,8 @@
 
 ## 2026-12-02
 
+- **11:27** — **管理後台新增「公司管理」：逐筆輸入或 Excel 匯入新增試用公司 (#13)** — weifenglin0103-code (`c204208`)
+  - 異動檔案：`README.md`, `casemgr/login_page.py`, `casemgr/tenant_admin.py`, `tests/test_tenant_admin.py`
 - **10:38** — **主管週報同步可讓多家共用一份試算表 (#12)** — Linnnj1207 (`695ae7a`)
   - 異動檔案：`README.md`, `scripts/sync_weekly_report.py`, `tests/test_sync_weekly_report.py`
 - **10:24** — **主管週報同步：一次處理三家，新增展示模式 (#11)** — Linnnj1207 (`8c57173`)
