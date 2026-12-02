@@ -47,6 +47,9 @@ def raw_eml(headers, body):
 
 
 def sug(conn, t, body, sender="", **kw):
+    """測試用：有寄件人＝直接收到的外部來信（外層 From 已驗證）；沒寄件人＝內部人員上傳的筆記。"""
+    kw.setdefault("external_mail", bool(sender))
+    kw.setdefault("sender_verified", bool(sender))
     return suggest_assignment(conn, t, body=body, sender=sender, cfg=CFG, **kw)
 
 

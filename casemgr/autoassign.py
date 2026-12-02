@@ -43,6 +43,12 @@ _FREE_MAIL = frozenset(("gmail.com", "googlemail.com", "yahoo.com", "yahoo.com.t
                         "live.com", "msn.com", "icloud.com", "me.com", "qq.com", "163.com", "126.com", "proton.me",
                         "protonmail.com", "gmx.com", "aol.com", "mail.com", "pchome.com.tw", "seed.net.tw",
                         "hinet.net", "kimo.com"))
+_SPAN_TOTAL_CAP = 500   # 所有案件名合計最多保留幾個命中位置（包含關係檢查是二次方，要有上限）
+# 業務筆記、逐字稿裡若貼了外部來信（轉寄標頭或寄件者／主旨行），就當外部來信處理
+_PASTED_MAIL = re.compile(
+    r"(?im)^[ \t]{0,20}(?:from|寄件者|寄件人|subject|主旨)[ \t]{0,5}[:：]|-{2,20}[ \t]{0,20}"
+    r"(?:forwarded message|original message|原始郵件|轉寄郵件|轉寄的郵件)[ \t]{0,20}-{2,20}")
+_DATE_PREFIX = re.compile(r"^(?:\d{4}[年/\-.])?\d{1,2}[月/.\-]\d{1,2}日?")
 _STRONG_SUFFIX = re.compile(r"股份有限公司|有限公司|事務所|工作室|工作坊|基金會|協會|診所|商行|企業社")
 _BRACKET_LINE = re.compile(r"^\s*[【\[].*[】\]]\s*$")
 
@@ -191,6 +197,8 @@ def _find_mentions(text_sq: str, text_sp: str, cases, aliases) -> dict:
     每個名稱最多取前 _SPAN_CAP 個命中位置，超長文字不會拖慢。"""
     spans = []
     for c in cases:
+        if len(spans) >= _SPAN_TOTAL_CAP:
+            break
         for n in _case_names(c, aliases):
             if n.isascii():
                 pat = r"(?<![a-z0-9])" + r"\s*".join(re.escape(ch) for ch in n) + r"(?![a-z0-9])"
@@ -199,6 +207,7 @@ def _find_mentions(text_sq: str, text_sp: str, cases, aliases) -> dict:
                 pat, kind, text = re.escape(n), "c", text_sq
             for m in islice(re.finditer(pat, text), _SPAN_CAP):
                 spans.append((kind, m.start(), m.end(), c["id"], n))
+            del spans[_SPAN_TOTAL_CAP:]
     out: dict = {}
     for kind, s, e, cid, n in spans:
         if any(k2 == kind and s2 <= s and e <= e2 and (e2 - s2) > (e - s) and cid2 != cid
@@ -315,26 +324,33 @@ def _title_line(clean: str) -> str:
 
 
 def suggest_assignment(conn, tenant_id: int, *, body: str, sender: str = "", forwarder: str = "",
-                       cfg=None, suspicious_patterns=(), external_mail: bool = False,
-                       sender_verified: bool = True) -> Suggestion:
+                       cfg=None, suspicious_patterns=(), external_mail: bool = True,
+                       sender_verified: bool = False) -> Suggestion:
     """對一份來源給歸案建議。
 
     body：來信本文（含轉寄原文）、筆記或逐字稿；sender：寄件人（轉寄信傳內文轉寄標頭解出的原寄件人，筆記傳空字串）；
     forwarder：轉寄人信箱（只當弱線索）；cfg：有給才能用信箱網域辨識本公司同仁。
     external_mail：來源是外部來信（.eml）。外部來信若沒有「有效、已驗證的外部寄件人信箱」，最多 medium。
-    sender_verified：sender 是否為信件外層真實 From。轉寄信的原寄件人來自內文標頭、可偽造，要傳 False（最多 medium）。
+      預設 True（安全方向）；內部人員上傳的筆記、逐字稿要明確傳 False。但內文若貼了外部來信標頭（轉寄標頭、
+      寄件者／主旨行），仍視為外部來信。
+    sender_verified：sender 是否為信件外層真實 From。預設 False（安全方向）；只有直接收到的 .eml 且寄件人取自
+      外層 From 才傳 True。轉寄信的原寄件人來自內文標頭、可偽造，不得傳 True。
     """
     ctx = _tenant_context(conn, tenant_id, cfg)
+    body = _clip(body)
+    pasted = (not external_mail) and bool(_PASTED_MAIL.search(body))
+    if pasted:
+        external_mail, sender_verified = True, False
     email = _valid_email(sender)
     if email and _is_internal(email, ctx):
         email = None   # 本公司同仁轉貼的內容，寄件人不是客戶
-    s = _suggest(conn, tenant_id, ctx, _clip(body), email, _valid_email(forwarder), cfg, suspicious_patterns,
+    s = _suggest(conn, tenant_id, ctx, body, email, _valid_email(forwarder), cfg, suspicious_patterns,
                  free_ok=sender_verified)
     if external_mail and s.confidence == HIGH and not (email and sender_verified):
         s.confidence = MEDIUM
         s.reasons.append("來源是外部來信，但沒有可驗證的外部寄件人信箱（寄件人缺漏、格式不合，或只是內文中的轉寄標頭），"
                          "不自動歸入，請人工確認")
-        s.rule += "+unverified_sender"
+        s.rule += "+pasted_mail" if pasted else "+unverified_sender"
     return s
 
 
@@ -442,7 +458,9 @@ def _suggest(conn, tenant_id, ctx, body, email, fwd, cfg, suspicious_patterns, f
             # 唯一例外：全文只有這一個公司實體，且它就是首行標題。
             s.confidence, s.rule = MEDIUM, "name_only"
             title = _title_line(clean)
-            in_title = bool(title) and c["id"] in _find_mentions(_squash(title), _spaced(title), [c], aliases)
+            # 首行必須「以該公司名開頭」（前面最多只能有日期），否則像「艾可新創來電，他們用過禾豐…」會被誤判
+            title_sq = _DATE_PREFIX.sub("", _squash(title), count=1)
+            in_title = bool(title_sq) and any(title_sq.startswith(n) for n in _case_names(c, aliases))
             rest = text_sq
             for n in sorted(_case_names(c, aliases), key=len, reverse=True):
                 rest = re.sub(re.escape(n) + r"(?:" + _STRONG_SUFFIX.pattern + ")?", "", rest)

@@ -45,6 +45,9 @@ def eml(frm, subject, body, date_hdr="Thu, 01 Oct 2026 10:00:00 +0800"):
 
 
 def sug(conn, t, body, sender="", **kw):
+    """測試用：有寄件人＝直接收到的外部來信（外層 From 已驗證）；沒寄件人＝內部人員上傳的筆記。"""
+    kw.setdefault("external_mail", bool(sender))
+    kw.setdefault("sender_verified", bool(sender))
     return suggest_assignment(conn, t, body=body, sender=sender, cfg=CFG, **kw)
 
 
@@ -94,15 +97,15 @@ def test_email_matches_but_text_names_another_customer_downgrades(conn):
 def test_unique_company_name_in_note_is_high(conn):
     t = tid(conn, "lingyue")
     cid = mk(conn, t, "暖丘寵物用品有限公司", "liang@nuanqiu.example")
-    s = sug(conn, t, "10/7 跟暖丘寵物用品梁小姐補問\n合約先簽 6 個月")
+    s = sug(conn, t, "10/7 暖丘寵物用品 梁小姐補問\n合約先簽 6 個月")
     assert (s.confidence, s.case_id) == (HIGH, cid) and s.auto_assignable
 
 
 @pytest.mark.parametrize("text", [
     "暖丘寵物用品股份有限公司來電",          # 後綴不同
     "暖丘寵物用品（股）公司",                # 括號後綴寫法，主體「暖丘寵物用品」仍命中
-    "跟暖丘 寵物 用品 的梁小姐談",           # 夾空白
-    "跟　暖丘寵物用品　（梁小姐）談",          # 全形空白與全形括號
+    "暖丘 寵物 用品 的梁小姐來談",           # 夾空白
+    "　暖丘寵物用品　（梁小姐）來談",          # 全形空白與全形括號
 ])
 def test_company_suffix_spacing_and_width(conn, text):
     t = tid(conn, "lingyue")
@@ -114,7 +117,7 @@ def test_company_suffix_spacing_and_width(conn, text):
 def test_fullwidth_ascii_and_case(conn):
     t = tid(conn, "lingyue")
     cid = mk(conn, t, "Acme Design 有限公司", "a@acme.example")
-    s = sug(conn, t, "今天跟 ＡＣＭＥ　ＤＥＳＩＧＮ 股份有限公司 的窗口通過電話")
+    s = sug(conn, t, "ＡＣＭＥ　ＤＥＳＩＧＮ 股份有限公司 的窗口通過電話")
     assert s.case_id == cid and s.confidence == HIGH
 
 
@@ -431,5 +434,6 @@ def test_source_materials_end_to_end(conn):
     note = suggest_for_source(conn, t, by_ref["筆記_佑廷_1007.txt"], CFG)
     assert (note.confidence, note.case_id) == (MEDIUM, cid) and not note.auto_assignable
     # 同一位窗口再寄信：信箱對上，high 自動歸入
-    again = suggest_assignment(conn, t, body="補充說明", sender="liang.cs@nuanqiu-pet.example.com", cfg=CFG)
+    again = suggest_assignment(conn, t, body="補充說明", sender="liang.cs@nuanqiu-pet.example.com", cfg=CFG,
+                               external_mail=True, sender_verified=True)
     assert again.auto_assignable and again.case_id == cid

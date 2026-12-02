@@ -141,3 +141,34 @@ def test_unassign_from_case_page_and_markdown_safety(app):
     assert not at.exception
     assert any(r["ref"] == "ok.eml" for r in unassigned_sources(conn, t))
     assert conn.execute("SELECT 1 FROM events WHERE kind='撤銷歸案' AND actor='業務A'").fetchone()
+
+
+def test_round3_redo_warning_cache_and_confirm_text(app):
+    from casemgr.ingest import unassign_source
+    conn, t = app
+    at = _start()
+    assert not at.exception
+    # 建議暫存在 session：key 含公司 ID，且不會每次重繪重算
+    cache = at.session_state["_aa_cache"]
+    assert cache and all(k[0] == t for k in cache)
+    # 對「簡稱」那份來源按一鍵採用，再到案件頁解除歸案（確認文字要提醒候選值會被刪除）
+    next(b for b in at.button if b.label.startswith("採用建議：歸入")).click().run()
+    cid = conn.execute("SELECT id FROM cases WHERE company_name='暖丘寵物用品有限公司'").fetchone()[0]
+    sid = conn.execute("SELECT id FROM sources WHERE ref='筆記_佑廷_1007.txt'").fetchone()[0]
+    next(b for b in at.button if b.key == "nav_需求確認與補件").click().run()
+    pick = next(s for s in at.selectbox if s.key == "rq")
+    pick.select_index(next(i for i, o in enumerate(pick.options) if "暖丘" in str(o))).run()
+    label = next(c.label for c in at.checkbox if c.key == f"uok{sid}")
+    assert "尚未被需求確認採用的候選值會被刪除" in label
+    next(c for c in at.checkbox if c.key == f"uok{sid}").check().run()
+    next(b for b in at.button if b.key == f"ub{sid}").click().run()
+    assert any(r["id"] == sid for r in unassigned_sources(conn, t))
+    # 再回待歸案：曾被解除歸案 → 警告、次要色按鈕、勾選前不能按
+    next(b for b in at.button if b.key == "nav_素材匯入").click().run()
+    assert not at.exception
+    assert any("曾被解除歸案" in w.value for w in at.warning)
+    btn = next(b for b in at.button if b.key == f"ad{sid}")
+    assert btn.disabled and btn.proto.type == "secondary"
+    next(c for c in at.checkbox if c.key == f"rk{sid}").check().run()
+    assert not next(b for b in at.button if b.key == f"ad{sid}").disabled
+    assert unassigned_sources(conn, t)    # 還沒按，仍待歸案

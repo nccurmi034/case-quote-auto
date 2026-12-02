@@ -17,12 +17,16 @@ from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Optional
 
-from .autoassign import Suggestion, suggest_assignment
+from .autoassign import Suggestion, _clip, suggest_assignment
 from .cases import CaseError, find_or_create_case, get_case, log_event, normalize_email, register_source
 from .config import Config
 
 _AUTO_SUBJECT = re.compile(r"自動回覆|自动回复|休假|不在辦公室|out of (the )?office|automatic reply|auto(-| )?reply", re.I)
-_FWD_MARK = re.compile(r"-{2,}\s*(Forwarded message|原始郵件|轉寄郵件|轉寄的郵件|Original Message)\s*-{2,}", re.I)
+# 量詞都設上限，避免數十萬個連續連字號或空白造成二次方時間
+_FWD_MARK = re.compile(r"-{2,20}\s{0,20}(Forwarded message|原始郵件|轉寄郵件|轉寄的郵件|Original Message)\s{0,20}-{2,20}", re.I)
+MAX_FILE_BYTES = 2 * 1024 * 1024          # 單一檔案上限
+MAX_ZIP_FILES = 500                       # zip 內最多處理的檔案數
+MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024    # zip 解壓後總量上限
 _HDR = re.compile(r"^\s*(From|寄件者|寄件人|Date|Sent|日期|傳送時間|Subject|主旨|To|收件者)\s*[:：]\s*(.*)$", re.I)
 
 
@@ -136,6 +140,7 @@ def suggest_for_source(conn, tenant_id: int, row, cfg: Optional[Config] = None) 
     keys = row.keys() if hasattr(row, "keys") else []
     sender = (row["sender"] if "sender" in keys else None) or ""
     body = row["body"] or ""
+    body = _clip(body)   # 與 suggest_assignment 同上限：畫面每次重繪都會呼叫，不能處理超長全文
     fwd = _split_forward(body) if row["kind"] == "客戶來信" else None
     if not sender and fwd:
         sender = fwd["sender"]
@@ -149,6 +154,9 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
                 base_date: Optional[date] = None) -> dict:
     """匯入一個檔案，回傳 {"檔案", "結果", "案件", "來源ID"}。"""
     res = {"檔案": filename, "結果": "", "案件": "", "來源ID": None}
+    if len(content) > MAX_FILE_BYTES:
+        res["結果"] = f"檔案過大（上限 {MAX_FILE_BYTES // 1024 // 1024} MB），未匯入"
+        return res
     if filename.lower().endswith(".eml"):
         m = parse_eml(content)
         if m["noise"]:
@@ -186,7 +194,8 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         if said_on is None:
             res["結果"] = "無法從檔名或內容判斷日期，請在畫面指定日期後再匯入"
             return res
-        sug = suggest_assignment(conn, tenant_id, body=text, cfg=cfg)
+        # 業務筆記、逐字稿是內部人員上傳（external_mail=False）；內文若貼了外部來信標頭，suggest_assignment 會自動視為外部來信
+        sug = suggest_assignment(conn, tenant_id, body=text, cfg=cfg, external_mail=False, sender_verified=False)
         case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
         sid, dup = register_source(conn, tenant_id, case["id"] if case else None, kind, said_on, text, ref=filename)
         if dup:
@@ -212,6 +221,7 @@ def ingest_zip(conn, cfg: Config, tenant_id: int, content: bytes, actor: str,
     tenant = get_tenant(conn, tenant_id)
     others = {t["name"] for t in cfg.tenants} - {tenant["name"]}
     out = []
+    total = 0
     with zipfile.ZipFile(io.BytesIO(content)) as z:
         for info in z.infolist():
             name = info.filename
@@ -227,7 +237,17 @@ def ingest_zip(conn, cfg: Config, tenant_id: int, content: bytes, actor: str,
                 continue
             if not parts[-1].lower().endswith((".eml", ".txt", ".md")):
                 continue
-            out.append(ingest_file(conn, cfg, tenant_id, "/".join(parts), z.read(info), actor, base_date=base_date))
+            label = "/".join(parts)
+            if len(out) >= MAX_ZIP_FILES:
+                out.append({"檔案": label, "結果": f"zip 檔案數超過上限 {MAX_ZIP_FILES}，其餘未匯入", "案件": "", "來源ID": None})
+                break
+            if info.file_size > MAX_FILE_BYTES or total + info.file_size > MAX_ZIP_TOTAL_BYTES:
+                out.append({"檔案": label, "結果": "檔案過大或 zip 解壓總量超過上限，未匯入", "案件": "", "來源ID": None})
+                continue
+            with z.open(info) as fh:
+                data = fh.read(MAX_FILE_BYTES + 1)     # 不信任宣告的大小，實際讀取也設上限
+            total += len(data)
+            out.append(ingest_file(conn, cfg, tenant_id, label, data, actor, base_date=base_date))
     return out
 
 
@@ -299,3 +319,27 @@ def unassign_source(conn, tenant_id: int, source_id: int, actor: str) -> int:
               voided_candidates=[c["field"] for c in cands])
     conn.commit()
     return case_id
+
+
+def unassigned_source_ids(conn, tenant_id: int) -> set:
+    """曾被「解除歸案」的來源 ID（本公司）。畫面用來提醒：這份來源曾經歸錯，再歸案前要多確認一次。"""
+    ids = set()
+    for ev in conn.execute("SELECT detail FROM events WHERE tenant_id=? AND kind='撤銷歸案'", (tenant_id,)):
+        try:
+            ids.add(json.loads(ev["detail"]).get("source_id"))
+        except (ValueError, AttributeError):
+            continue
+    return ids
+
+
+def cases_signature(conn, tenant_id: int) -> str:
+    """本公司案件與別名的指紋：案件或別名有變，歸案建議的快取就要失效。"""
+    import hashlib
+    h = hashlib.sha256()
+    for r in conn.execute("SELECT id, company_norm, contact_email, stage, needs_review FROM cases WHERE tenant_id=?"
+                          " ORDER BY id", (tenant_id,)):
+        h.update(repr(tuple(r)).encode())
+    for r in conn.execute("SELECT alias_norm, company_norm FROM company_aliases WHERE tenant_id=? ORDER BY alias_norm",
+                          (tenant_id,)):
+        h.update(repr(tuple(r)).encode())
+    return h.hexdigest()
