@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +13,7 @@ AUTOMATION_COMMIT_SUBJECT = "docs: update changelog [skip ci]"
 @dataclass(frozen=True)
 class Commit:
     hash: str
-    date: str
+    committed_at: str
     author: str
     subject: str
     parents: tuple[str, ...]
@@ -28,12 +29,12 @@ def parse_git_log(output: str) -> list[Commit]:
         fields = lines[0].split("\x1f", 4)
         if len(fields) != 5:
             raise ValueError(f"無法解析 Git 提交紀錄：{lines[0]}")
-        commit_hash, commit_date, author, subject, parents = fields
+        commit_hash, committed_at, author, subject, parents = fields
         if subject == AUTOMATION_COMMIT_SUBJECT:
             continue
         files = tuple(line for line in lines[1:] if line.strip())
         commits.append(
-            Commit(commit_hash, commit_date, author, subject, tuple(parents.split()), files)
+            Commit(commit_hash, committed_at, author, subject, tuple(parents.split()), files)
         )
     return commits
 
@@ -45,8 +46,7 @@ def read_commits() -> list[Commit]:
             "-c",
             "core.quotepath=false",
             "log",
-            "--date=short",
-            "--format=%x1e%H%x1f%ad%x1f%an%x1f%s%x1f%P",
+            "--format=%x1e%H%x1f%cI%x1f%an%x1f%s%x1f%P",
             "--name-only",
             "--no-renames",
         ],
@@ -81,7 +81,12 @@ def read_commits() -> list[Commit]:
         )
         files = tuple(line for line in merge_diff.stdout.splitlines() if line.strip())
         commits[index] = Commit(
-            commit.hash, commit.date, commit.author, commit.subject, commit.parents, files
+            commit.hash,
+            commit.committed_at,
+            commit.author,
+            commit.subject,
+            commit.parents,
+            files,
         )
     return commits
 
@@ -91,15 +96,22 @@ def render_changelog(commits: list[Commit]) -> str:
         "# 更新日誌",
         "",
         "此檔案由 GitHub Actions 根據推送至 `main` 的 Git 提交自動產生。",
-        "每筆紀錄包含日期、提交者、提交訊息與異動檔案。",
+        "每筆紀錄包含提交日期與時間（台灣時間，UTC+08:00）、提交者、提交訊息與異動檔案。",
         "",
     ]
     current_date = None
     for commit in commits:
-        if commit.date != current_date:
-            current_date = commit.date
+        committed_at = datetime.fromisoformat(commit.committed_at).astimezone(
+            timezone(timedelta(hours=8))
+        )
+        commit_date = committed_at.strftime("%Y-%m-%d")
+        if commit_date != current_date:
+            current_date = commit_date
             lines.extend((f"## {current_date}", ""))
-        lines.append(f"- **{commit.subject}** — {commit.author} (`{commit.hash[:7]}`)")
+        lines.append(
+            f"- **{committed_at.strftime('%H:%M')}** — **{commit.subject}** — "
+            f"{commit.author} (`{commit.hash[:7]}`)"
+        )
         if commit.files:
             escaped_paths = [path.replace("`", "\\`") for path in commit.files]
             paths = ", ".join(f"`{path}`" for path in escaped_paths)
