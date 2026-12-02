@@ -196,6 +196,10 @@ def authenticate(conn: sqlite3.Connection, username: str, password: str) -> dict
         raise CaseError("請輸入帳號和密碼")
     if not USERNAME_RE.fullmatch(key):
         raise CaseError(BAD_LOGIN)   # 格式不符：不查庫、不記失敗、不算雜湊（也讓 "#admin" 無法經此鎖住管理者）
+    if len(password) > MAX_PASSWORD_LEN:
+        # 超長密碼：不查庫、不記失敗、不算雜湊。帳號存在與否都走這條，回應時間與訊息一致；
+        # 放在鎖定判斷之前，所以也無法被用來替他人帳號累積失敗次數。
+        raise CaseError(BAD_LOGIN)
     if is_locked(conn, key):
         raise CaseError(LOCKED_OUT)
     row = conn.execute("SELECT * FROM staff WHERE username=? AND active=1", (key,)).fetchone()

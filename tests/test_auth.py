@@ -172,6 +172,46 @@ def test_authenticate_rejects_bad_username_without_side_effects(conn, monkeypatc
     assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events
 
 
+def _count_hash_calls(monkeypatch):
+    """監看雜湊計算：hash_password 與 verify_password 被呼叫就計數（仍呼叫原函式）。"""
+    calls = []
+    real_hash, real_verify = A.hash_password, A.verify_password
+    monkeypatch.setattr(A, "hash_password", lambda *a, **k: calls.append("hash") or real_hash(*a, **k))
+    monkeypatch.setattr(A, "verify_password", lambda *a, **k: calls.append("verify") or real_verify(*a, **k))
+    return calls
+
+
+@pytest.mark.parametrize("bad", ["boss\nb", "boss\r\nb", "boss\x00b", "bo\x00ss.b", "boss.b\x00"])
+def test_username_with_inner_newline_or_nul_rejected(conn, monkeypatch, bad):
+    calls = _count_hash_calls(monkeypatch)
+    snapshot = _snapshot(conn)
+    # 登入：通用訊息，不查庫、不記失敗、不算雜湊
+    assert failing(conn, bad, PW) == A.BAD_LOGIN
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+    # 註冊：被格式檢查擋下，不寫入
+    with pytest.raises(C.CaseError):
+        A.register(conn, tid(conn, "nixi"), "主管B", bad, PW, open_registration=True)
+    assert calls == []
+    assert _snapshot(conn) == snapshot
+
+
+def test_overlong_password_same_response_without_hashing(conn, monkeypatch):
+    opened(conn)                                            # 帳號 boss.b 存在且已開通
+    calls = _count_hash_calls(monkeypatch)
+    long_pw = "x" * (A.MAX_PASSWORD_LEN + 1)
+    events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    for _ in range(A.MAX_FAILS + 2):                        # 超過鎖定門檻次數也不會鎖住
+        assert failing(conn, "boss.b", long_pw) == A.BAD_LOGIN       # 存在的帳號
+        assert failing(conn, "no.such.user", long_pw) == A.BAD_LOGIN  # 不存在的帳號
+    assert calls == []                                      # 兩條路徑都沒算雜湊
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events
+    # 上限剛好的密碼仍走正常流程（會算雜湊並記錄一次失敗）
+    assert failing(conn, "boss.b", "y" * A.MAX_PASSWORD_LEN) == A.BAD_LOGIN
+    assert calls != []
+    assert conn.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 1
+
+
 def test_staff_login_form_cannot_lock_admin(conn):
     h = A.hash_password("admin-secret-1")
     for _ in range(A.MAX_FAILS * 3):
