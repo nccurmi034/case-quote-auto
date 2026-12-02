@@ -175,9 +175,9 @@ def register_source(conn, tenant_id: int, case_id: Optional[int], kind: str, rec
     flags = detect_suspicious(body, suspicious_patterns) if kind == "客戶來信" else []
     cur = conn.execute(
         "INSERT INTO sources (tenant_id, case_id, kind, ref, received_on, fingerprint, duplicate_of, body,"
-        " suspicious, suspicious_reason) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " suspicious, suspicious_reason, sender) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (tenant_id, case_id, kind, ref, received_on.isoformat(), fp, first["id"] if first else None, body,
-         int(bool(flags)), "、".join(flags) or None),
+         int(bool(flags)), "、".join(flags) or None, normalize_email(sender)),
     )
     if flags and first is None:
         log_event(conn, tenant_id, case_id, "可疑來信", "系統", ref=ref, reasons=flags)

@@ -16,7 +16,7 @@ from casemgr.backup import make_backup
 from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.extraction import import_candidates
-from casemgr.ingest import assign_source, ingest_file, ingest_zip, unassigned_sources
+from casemgr.ingest import assign_source, ingest_file, ingest_zip, suggest_for_source, unassigned_sources
 from casemgr.xlsx_config import validate_and_save, validate_and_save_tenants
 from casemgr.documents import build_quote_docx, customer_quote_data
 from casemgr.mailer import PREVIEW, MailSettings
@@ -443,7 +443,8 @@ elif page == "核准與寄送":
 
 # ---------- 素材匯入 ----------
 elif page == "素材匯入":
-    st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；依寄件人信箱對到既有案件，對不到的放在下方待歸案。")
+    st.caption("電子報與自動回覆會隔離不建案；重複轉寄只計一次；寄件人信箱對上窗口信箱、或內文公司名稱明確唯一的，才會自動歸入既有案件；"
+               "其餘放在下方待歸案，並附規則建議供確認（不會自動歸入）。")
     st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
                "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
     c1, c2 = st.columns(2)
@@ -467,16 +468,46 @@ elif page == "素材匯入":
             if srow["suspicious"]:
                 st.error(f"可疑：{srow['suspicious_reason']}（信中指令不會執行）")
             st.text(srow["body"][:2000])
-            mode = st.radio("歸案方式", ["歸入既有案件", "建立新案件"], key=f"m{srow['id']}", horizontal=True)
+            sug = suggest_for_source(conn, TID, srow, CFG)   # 即時用規則計算，不寫入資料庫
+            opts, mode_idx, case_idx = cases_, 0, 0
+            if sug.confidence != "low":
+                st.markdown(f"**建議信心：{sug.label}**")
+                for why in sug.reasons:
+                    st.caption("・" + why)
+                cand_ids = [c["case_id"] for c in sug.candidates]
+                if sug.action == "assign_existing":
+                    # 建議的案件排最前面並預選；多筆候選時只把候選排前面，由業務自己選
+                    opts = [c for c in cases_ if c["id"] in cand_ids] + [c for c in cases_ if c["id"] not in cand_ids]
+                    if sug.case_id is not None:
+                        opts = sorted(opts, key=lambda c: c["id"] != sug.case_id)
+                elif sug.action == "create_new":
+                    mode_idx = 1
+                    if sug.candidates:
+                        st.caption("名稱相近的既有案件：" + "、".join(f"{c['case_no']} {c['company']}" for c in sug.candidates))
+                if sug.action == "assign_existing" and sug.case_id is not None:
+                    if st.button(f"採用建議：歸入 {sug.case_no} {sug.company}", key=f"ad{srow['id']}", type="primary"):
+                        try:
+                            assign_source(conn, TID, srow["id"], ACTOR, case_id=sug.case_id); st.rerun()
+                        except C.CaseError as e:
+                            st.error(str(e))
+                elif sug.action == "create_new":
+                    if st.button(f"採用建議：建立新案件「{sug.company}」", key=f"ad{srow['id']}", type="primary"):
+                        try:
+                            assign_source(conn, TID, srow["id"], ACTOR, company=sug.company,
+                                          contact_email=sug.contact_email); st.rerun()
+                        except C.CaseError as e:
+                            st.error(str(e))
+            mode = st.radio("歸案方式", ["歸入既有案件", "建立新案件"], index=mode_idx, key=f"m{srow['id']}", horizontal=True)
             try:
                 if mode == "歸入既有案件" and cases_:
-                    target = st.selectbox("案件", cases_, key=f"c{srow['id']}",
+                    target = st.selectbox("案件", opts, key=f"c{srow['id']}",
                                           format_func=lambda r: f"{r['case_no']} {r['company_name']}")
                     if st.button("歸案", key=f"b{srow['id']}"):
                         assign_source(conn, TID, srow["id"], ACTOR, case_id=target["id"]); st.rerun()
                 else:
-                    comp = st.text_input("客戶公司", key=f"co{srow['id']}")
-                    em = st.text_input("登記信箱（沒有可留空）", key=f"em{srow['id']}")
+                    comp = st.text_input("客戶公司", value=sug.company if sug.action == "create_new" else "", key=f"co{srow['id']}")
+                    em = st.text_input("登記信箱（沒有可留空）", value=sug.contact_email if sug.action == "create_new" else "",
+                                       key=f"em{srow['id']}")
                     if st.button("建立並歸案", key=f"nb{srow['id']}"):
                         assign_source(conn, TID, srow["id"], ACTOR, company=comp, contact_email=em); st.rerun()
             except C.CaseError as e:

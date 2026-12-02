@@ -2,7 +2,7 @@
 
 - 電子報、自動回覆（含休假回覆）隔離，不建案。
 - 轉寄信取出原寄件人、原發送時間與原文計算指紋，同一封信被反覆轉寄只計一次。
-- 依寄件人信箱對到既有案件；對不到的放在「待歸案」，由業務指定或建立案件。
+- 依寄件人信箱或內文提到的公司名對到既有案件（規則見 autoassign.py，只有高信心才自動歸入）；其餘放在「待歸案」，附建議由業務確認。
 - 文字檔的來源類型與日期從檔名與內容讀（筆記_<業務>_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」），
   相對日期要以發言日推算，不能用匯入當天（逐字稿 [02:08]）。
 - 可直接上傳題目的素材 zip；只匯入資料夾名稱與目前試用公司相同的檔案。
@@ -16,6 +16,7 @@ from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from typing import Optional
 
+from .autoassign import Suggestion, suggest_assignment
 from .cases import CaseError, find_or_create_case, get_case, log_event, normalize_email, register_source
 from .config import Config
 
@@ -112,11 +113,32 @@ def text_meta(filename: str, text: str, base: date) -> tuple[Optional[str], Opti
     return kind, dt if dt <= base else date(base.year - 1, mo, d)
 
 
-def _case_by_email(conn, tenant_id: int, email: str):
-    if not email:
-        return None
-    return conn.execute("SELECT * FROM cases WHERE tenant_id=? AND contact_email=? AND stage != '未成交'"
-                        " ORDER BY id DESC LIMIT 1", (tenant_id, email)).fetchone()
+AUTO_ACTOR = "系統自動"
+
+
+def _auto_assign_note(sug: Suggestion) -> str:
+    """寄件人信箱對上窗口信箱是既有行為，維持原本的結果文字；其他線索才在結果中說明原因。"""
+    by_sender_email = bool(sug.reasons) and sug.reasons[0].startswith("寄件人信箱")
+    return "已歸入既有案件" if by_sender_email else f"已自動歸入既有案件（{sug.reason_text()}）"
+
+
+def _log_auto_assign(conn, tenant_id: int, sug: Suggestion, source_id: int, ref: str, importer: str) -> None:
+    """自動歸案要留痕：異動紀錄的操作者是「系統自動」，並記下匯入者與判斷原因。"""
+    log_event(conn, tenant_id, sug.case_id, "來源歸案", AUTO_ACTOR, source_id=source_id, ref=ref,
+              auto=True, confidence=sug.confidence, reasons=sug.reasons, imported_by=importer)
+    conn.commit()
+
+
+def suggest_for_source(conn, tenant_id: int, row, cfg: Optional[Config] = None) -> Suggestion:
+    """對一筆已入庫的來源（待歸案畫面用）即時計算歸案建議。
+    舊資料沒有 sender 欄位值時，客戶來信會再從本文的轉寄標頭找原寄件人。"""
+    keys = row.keys() if hasattr(row, "keys") else []
+    sender = (row["sender"] if "sender" in keys else None) or ""
+    body = row["body"] or ""
+    if not sender and row["kind"] == "客戶來信":
+        fwd = _split_forward(body)
+        sender = fwd["sender"] if fwd else ""
+    return suggest_assignment(conn, tenant_id, body=body, sender=sender, cfg=cfg)
 
 
 def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes, actor: str,
@@ -132,7 +154,10 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
             conn.commit()
             return res
         orig = m["forwarded"] or {"sender": m["sender"], "sent_at": m["sent_at"], "body": m["body"]}
-        case = _case_by_email(conn, tenant_id, orig["sender"]) or _case_by_email(conn, tenant_id, m["sender"])
+        # 轉寄信：原寄件人是主要線索，轉寄人信箱只是弱線索（最多 medium，不自動歸入）
+        sug = suggest_assignment(conn, tenant_id, body=m["body"], sender=orig["sender"],
+                                 forwarder=m["sender"] if m["forwarded"] else "", cfg=cfg)
+        case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
         sid, dup = register_source(conn, tenant_id, case["id"] if case else None, "客戶來信",
                                    m["received_on"] or text_date or base_date or date.today(), m["body"], ref=filename,
                                    sender=orig["sender"], sent_at=orig["sent_at"], body_for_fingerprint=orig["body"],
@@ -141,7 +166,11 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         if dup:
             res["結果"] = "重複轉寄，已保存紀錄但只計一次"
         else:
-            res["結果"] = "已歸入既有案件" if case else f"待歸案（寄件人 {orig['sender'] or '不明'}）"
+            res["結果"] = _auto_assign_note(sug) if case else f"待歸案（寄件人 {orig['sender'] or '不明'}）"
+            if not case and sug.confidence != "low":
+                res["結果"] += f"，建議信心「{sug.label}」：{sug.reason_text()}"
+            if case:
+                _log_auto_assign(conn, tenant_id, sug, sid, filename, actor)
         res["案件"] = case["case_no"] if case else ""
         return res
     if filename.lower().endswith((".txt", ".md")):
@@ -152,8 +181,17 @@ def ingest_file(conn, cfg: Config, tenant_id: int, filename: str, content: bytes
         if said_on is None:
             res["結果"] = "無法從檔名或內容判斷日期，請在畫面指定日期後再匯入"
             return res
-        sid, dup = register_source(conn, tenant_id, None, kind, said_on, text, ref=filename)
-        res.update({"來源ID": sid, "結果": ("重複檔案，只計一次" if dup else "待歸案") + f"（{kind}，{said_on}）"})
+        sug = suggest_assignment(conn, tenant_id, body=text, cfg=cfg)
+        case = get_case(conn, tenant_id, sug.case_id) if sug.auto_assignable else None
+        sid, dup = register_source(conn, tenant_id, case["id"] if case else None, kind, said_on, text, ref=filename)
+        if dup:
+            note = "重複檔案，只計一次"
+        elif case:
+            note = _auto_assign_note(sug)
+            _log_auto_assign(conn, tenant_id, sug, sid, filename, actor)
+        else:
+            note = "待歸案" + (f"，建議信心「{sug.label}」：{sug.reason_text()}" if sug.confidence != "low" else "")
+        res.update({"來源ID": sid, "結果": f"{note}（{kind}，{said_on}）", "案件": case["case_no"] if case else ""})
         return res
     res["結果"] = "不支援的檔案格式（請用 .eml、.txt）"
     return res
