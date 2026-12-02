@@ -134,3 +134,36 @@ def test_mail_addresses_strip_brackets():
     g = {"MAIL_TEST_TO": "<a@gmail.com>", "SMTP_USER": " <b@gmail.com> ", "MAIL_FROM": '"<c@gmail.com>"'}
     s = MailSettings.from_env(g.get)
     assert (s.test_to, s.user, s.sender) == ("a@gmail.com", "b@gmail.com", "c@gmail.com")
+
+
+def test_resend_delivery_payload(monkeypatch):
+    import json as _json
+    import urllib.error
+    from email.message import EmailMessage
+    from casemgr import mailer as M
+    seen = {}
+
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return b"{}"
+
+    def fake(req, timeout=0):
+        seen["url"], seen["body"], seen["auth"] = req.full_url, _json.loads(req.data), req.headers["Authorization"]
+        return R()
+    monkeypatch.setattr(M.urllib.request, "urlopen", fake)
+    s = M.MailSettings(mode="test", sender="onboarding@resend.dev", test_to="a@b.c", resend_key="re_x")
+    s.check()
+    msg = EmailMessage(); msg["Subject"] = "[測試] 主旨"; msg.set_content("內文")
+    msg.add_attachment(b"abc", maintype="application", subtype="octet-stream", filename="報價單.docx")
+    M._deliver(s, msg, ["a@b.c"], "k")
+    assert seen["url"] == "https://api.resend.com/emails" and seen["auth"] == "Bearer re_x"
+    assert seen["body"]["to"] == ["a@b.c"] and seen["body"]["subject"] == "[測試] 主旨"
+    assert seen["body"]["attachments"][0]["filename"] == "報價單.docx"
+
+    def deny(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 403, "x", {}, __import__("io").BytesIO(b"nope"))
+    monkeypatch.setattr(M.urllib.request, "urlopen", deny)
+    import pytest
+    with pytest.raises(RuntimeError, match="403"):
+        M._deliver(s, msg, ["a@b.c"], "k")

@@ -10,10 +10,14 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import os
 import smtplib
 import socket
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from email.message import EmailMessage
@@ -49,6 +53,7 @@ class MailSettings:
     test_to: str = ""
     outbox_dir: str = "data/outbox"
     use_ssl: bool = False
+    resend_key: str = ""   # 有設定時改用 Resend HTTPS API 寄信（不走 SMTP）
 
     @classmethod
     def from_env(cls, getter=None) -> "MailSettings":
@@ -57,20 +62,22 @@ class MailSettings:
                    port=int(e.get("SMTP_PORT", "587")), user=_addr(e.get("SMTP_USER", "")),
                    password=e.get("SMTP_PASSWORD", "").replace(" ", ""), sender=_addr(e.get("MAIL_FROM", "")),
                    test_to=_addr(e.get("MAIL_TEST_TO", "")), outbox_dir=e.get("MAIL_OUTBOX_DIR", "data/outbox"),
-                   use_ssl=e.get("SMTP_SSL", "") == "1")
+                   use_ssl=e.get("SMTP_SSL", "") == "1",
+                   resend_key=e.get("RESEND_API_KEY", "").strip())
 
     def check(self) -> None:
         if self.mode not in ("dryrun", "test", "live"):
             raise CaseError(f"MAIL_MODE 不合法：{self.mode}")
         if self.mode == "test" and not self.test_to:
             raise CaseError("測試模式需設定 MAIL_TEST_TO（許可測試地址）")
-        if self.mode in ("test", "live") and not self.host:
-            raise CaseError("請設定 SMTP_HOST")
+        if self.mode in ("test", "live") and not self.host and not self.resend_key:
+            raise CaseError("請設定 SMTP_HOST（或 RESEND_API_KEY）")
         if self.mode in ("test", "live") and not self.sender:
             raise CaseError("請設定 MAIL_FROM（寄件人地址）")
         if self.mode in ("test", "live"):
             for name, val in (("SMTP_HOST", self.host), ("SMTP_USER", self.user), ("SMTP_PASSWORD", self.password),
-                              ("MAIL_FROM", self.sender), ("MAIL_TEST_TO", self.test_to)):
+                              ("MAIL_FROM", self.sender), ("MAIL_TEST_TO", self.test_to),
+                              ("RESEND_API_KEY", self.resend_key)):
                 if val and not val.isascii():
                     raise CaseError(f"{name} 含有中文或全形字元（可能還留著 <...> 佔位文字）；"
                                     "請到 Secrets 改成實際的英數字內容")
@@ -94,6 +101,31 @@ class SendUncertain(Exception):
     """已送出請求但不知道對方是否收到。"""
 
 
+def _deliver_resend(settings: MailSettings, msg: EmailMessage, recipients: list[str]) -> None:
+    """經 Resend HTTPS API 投遞。4xx 是明確失敗（信沒送出）；逾時或 5xx 結果不明。"""
+    body = msg.get_body(preferencelist=("plain",))
+    payload = {"from": settings.sender, "to": recipients, "subject": str(msg["Subject"]),
+               "text": body.get_content() if body else ""}
+    atts = [{"filename": a.get_filename(), "content": base64.b64encode(a.get_payload(decode=True)).decode()}
+            for a in msg.iter_attachments()]
+    if atts:
+        payload["attachments"] = atts
+    req = urllib.request.Request(
+        "https://api.resend.com/emails", data=json.dumps(payload).encode("utf-8"), method="POST",
+        headers={"Authorization": f"Bearer {settings.resend_key}", "Content-Type": "application/json",
+                 "User-Agent": "casemgr/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        if exc.code >= 500:
+            raise SendUncertain(f"Resend HTTP {exc.code}：{detail}") from exc
+        raise RuntimeError(f"Resend HTTP {exc.code}：{detail}") from exc
+    except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
+        raise SendUncertain(f"Resend 連線異常：{exc}") from exc
+
+
 def _deliver(settings: MailSettings, msg: EmailMessage, recipients: list[str], key: str) -> None:
     if settings.mode == "dryrun":
         d = Path(settings.outbox_dir)
@@ -101,6 +133,8 @@ def _deliver(settings: MailSettings, msg: EmailMessage, recipients: list[str], k
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in key)
         (d / f"{datetime.now():%Y%m%d-%H%M%S}-{safe}.eml").write_bytes(bytes(msg))
         return
+    if settings.resend_key:
+        return _deliver_resend(settings, msg, recipients)
     cls = smtplib.SMTP_SSL if settings.use_ssl else smtplib.SMTP
     where = f"{settings.host}:{settings.port} {'SSL' if settings.use_ssl else 'STARTTLS'}"
     stage = "連線"
