@@ -5,6 +5,17 @@ var HEADER_BG = '#0f5c52', HEADER_FG = '#ffffff';
 var COMPANY_BG = { '聆悅客服管理': '#dbeafe', '霓汐活動製作': '#ede9fe', '木七空間設計': '#fef3c7' };
 var TAB_COLOR = { '案件總表': '#0f5c52', '需求確認值': '#2563eb', '擷取結果與原句': '#2563eb', '報價版本（內部）': '#d97706',
                   '核准紀錄': '#d97706', '寄送紀錄': '#7c3aed', '追問紀錄': '#7c3aed', '歷史報價': '#64748b', '異動紀錄': '#64748b' };
+var DEFAULT_COLUMNS = {
+  '案件總表': ['案號','客戶','登記信箱','負責業務','階段','人工核對','首次接觸日','建立時間'],
+  '需求確認值': ['案號','欄位','確認值','確認人','採用理由','版次','確認時間'],
+  '擷取結果與原句': ['案號','欄位','擷取值','原句','發言日','約數','來源類型','來源檔'],
+  '報價版本（內部）': ['案號','版次','報價日','狀態','成本（內部）','管理費（內部）','未稅建議','未稅底價（內部）','採用未稅','含稅總價','毛利率（內部）','所需核准','建立者','建立時間'],
+  '核准紀錄': ['報價','角色','核准人','決定','意見','時間'],
+  '寄送紀錄': ['案號','類型','版本','收件','副本','實際投遞','主旨','狀態','錯誤','操作者','時間'],
+  '追問紀錄': ['案號','補件信寄出日','回覆期限','缺漏欄位','已回覆日'],
+  '歷史報價': ['案號','報價單號','報價日','報價日依據','寄出日','核准欄原值','有核准紀錄','未稅','含稅','異常','處理日'],
+  '異動紀錄': ['時間','案號','事件','操作者','內容']
+};
 var MONEY = /成本|管理費|未稅|含稅|總價|底價/;
 
 function doPost(e) {
@@ -19,6 +30,7 @@ function doPost(e) {
       var total = 0;
       Object.keys(body.tables).forEach(function (name) {
         var t = body.tables[name];
+        if (t.columns.length <= 1 && DEFAULT_COLUMNS[name]) t.columns = ['公司'].concat(DEFAULT_COLUMNS[name]);
         var sheet = ss.getSheetByName(name) || ss.insertSheet(name);
         write_(sheet, t);
         if (TAB_COLOR[name]) sheet.setTabColor(TAB_COLOR[name]);
@@ -62,7 +74,8 @@ function write_(sheet, t) {
   sheet.autoResizeColumns(1, width);
   for (var i = 1; i <= width; i++) {
     var w = sheet.getColumnWidth(i);
-    sheet.setColumnWidth(i, Math.max(70, Math.min(w + 16, 380)));
+    var head = String(t.columns[i - 1]).length * 16 + 52;
+    sheet.setColumnWidth(i, Math.max(head, i === 1 ? 130 : 70, Math.min(w + 28, 380)));
   }
   sheet.getRange(1, 1, n, width).createFilter();
 }
