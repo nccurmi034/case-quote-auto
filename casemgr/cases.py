@@ -365,21 +365,39 @@ def _show(v: Any) -> str:
     return str(v)
 
 
+def _ask_text(f) -> str:
+    """補件信給客戶看的欄位說法：欄位名稱＋怎麼回答（選項、單位、設定檔說明），避免只丟內部欄位名。"""
+    note = f.note if f.note and "填" not in f.note else ""   # 「未提及填 0」這類是給系統的備註，不寫進客戶信
+    if f.type == "bool":
+        return f"{f.label}：{note}？請回答 是／否" if note else f"{f.label}（請回答 是／否）"
+    hints = []
+    if f.options and not f.options_pending:
+        hints.append("請擇一：" + "／".join(f.options))
+    elif f.unit:
+        hints.append(f"單位：{f.unit}")
+    if note:
+        hints.append(note)
+    return f.label + (f"（{'；'.join(hints)}）" if hints else "")
+
+
 def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> dict:
     """渲染補件信：一封列齊缺漏（逐字稿 [03:06]），另請客戶確認「大概」的約略值（[02:16]）。
     沒有登記信箱時不寄信，改列電話待辦。"""
     case = get_case(conn, tenant_id, case_id)
     tenant = get_tenant(conn, tenant_id)
+    fdefs = {f.code: f for f in cfg.all_fields(tenant["industry"])}
     items = [m for m in missing_items(conn, cfg, tenant_id, case_id) if m["status"] == "待補"]
     confirms = [{"code": v.field.code, "label": v.field.label, "value": v.suggested}
                 for v in field_views(conn, cfg, tenant_id, case_id)
                 if v.status in ("建議值", "衝突") and v.candidates and v.candidates[0]["approximate"]]
     parts = [f"{case['company_name']} 您好：\n\n感謝您與{tenant['name']}洽詢。為了提供準確報價，"]
     if items:
-        parts.append("煩請協助一次提供以下資料：\n" + "\n".join(f"  {i}. {m['label']}" for i, m in enumerate(items, 1)))
+        parts.append("煩請協助一次提供以下資料：\n" + "\n".join(f"  {i}. {_ask_text(fdefs[m['code']]) if m['code'] in fdefs else m['label']}"
+                                                          for i, m in enumerate(items, 1)))
     if confirms:
-        parts.append(("另外，" if items else "煩請協助") + "確認以下先前提到的約略數字或日期：\n" +
-                     "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}" + ("" if "待確認" in _show(c["value"]) else "（約）")
+        parts.append(("另外，" if items else "煩請協助") + "確認以下您先前提到的大約數字或日期是否正確，若有出入請直接告知：\n" +
+                     "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}{(' ' + fdefs[c['code']].unit) if c['code'] in fdefs and fdefs[c['code']].unit and _show(c['value']).replace('.', '', 1).isdigit() else ''}"
+                                + ("" if "待確認" in _show(c["value"]) else "（約）")
                                for i, c in enumerate(confirms, 1)))
     parts.append(f"如有任何問題請直接回覆本信。\n\n{tenant['name']} 業務團隊")
     body = parts[0] + "\n\n".join(parts[1:])

@@ -48,7 +48,7 @@ def test_replay_outputs(tmp_path, monkeypatch):
     assert cases["恆青聯合會計師事務所"]["need"] == ["期望完工日"]
     assert cases["恆青聯合會計師事務所"]["draft"].startswith("無法試算")
     letter = (out / "補件信" / "MQ-2610-003_白日咖啡.txt").read_text(encoding="utf-8")
-    assert "拆除坪數：35（約）" in letter and "木作坪數：20（約）" in letter
+    assert "拆除坪數：35 坪（約）" in letter and "木作坪數：20 坪（約）" in letter
     letter = (out / "補件信" / "MQ-2610-004_恆青聯合會計師事務所.txt").read_text(encoding="utf-8")
     assert "期望完工日" in letter.split("另外")[0]
     demo = [r for r in wb["木七空間設計"].iter_rows(values_only=True) if r[1] == "北辰牙醫診所" and r[2] == "拆除坪數"]

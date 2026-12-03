@@ -67,11 +67,11 @@ def item_descriptions(ind, values: Mapping[str, Any], derived: Mapping[str, Any]
     for code, _label, formula in ind.pricing_items:
         parts = []
         for n in sorted(names(formula), key=formula.find):
-            if n in dlabels and "係數" not in dlabels[n] and n in derived:
+            if n in dlabels and "係數" not in dlabels[n] and "規模" not in dlabels[n] and n in derived:
                 parts.append(f"{dlabels[n].split('（')[0]} {_fmt(derived[n])}")
             elif n in fdefs and fdefs[n].type != "bool" and env.get(n) is not None:
                 parts.append(f"{fdefs[n].label} {_fmt(env[n], fdefs[n].unit)}")
-        out[code] = "、".join(parts)
+        out[code] = "、".join(parts) or "1 式"     # 規模等內部分級不對客戶顯示；沒有可列的數量就寫「1 式」
     return out
 
 
