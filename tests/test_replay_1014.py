@@ -28,7 +28,7 @@ def test_replay_outputs(tmp_path, monkeypatch):
     assert cases["森果生活"]["draft"].endswith("19,420,632")
     # 必填缺漏照實列出，不自行補值
     assert cases["暖丘寵物"]["need"] == ["含外撥"]
-    assert cases["北辰牙醫診所"]["need"] == ["預計啟動日", "預算（未稅）"]
+    assert cases["北辰牙醫診所"]["need"] == ["預計開始日", "預算（未稅）"]
     assert cases["恆青聯合會計師事務所"]["draft"].startswith("無法試算")
     # 約數也要請客戶確認；沒有信箱的不寄
     letters = {no for t in s["tenants"].values() for no, st, _ in t["letters"]}

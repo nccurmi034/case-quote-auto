@@ -204,7 +204,7 @@ def add_candidate(conn, tenant_id: int, case_id: int, source_id: int, field: str
     if src is None:
         raise CaseError("找不到來源")
     if src["duplicate_of"] is not None:
-        raise CaseError("重複轉寄的來源不再新增候選值")
+        raise CaseError("重複轉寄的來源不再新增擷取結果")
     cur = conn.execute(
         "INSERT INTO candidates (case_id, source_id, field, value, quote, said_on, approximate)"
         " VALUES (?,?,?,?,?,?,?)",
@@ -349,7 +349,7 @@ def missing_items(conn, cfg: Config, tenant_id: int, case_id: int) -> list[dict]
 
 
 def lead_status(conn, cfg: Config, tenant_id: int, case_id: int) -> tuple[str, list[str]]:
-    """逐字稿 [03:13]：窗口、預計啟動日、預算三樣都有、設定檔必填也都有值，才算「線索」；
+    """逐字稿 [03:13]：窗口、預計開始日、預算三樣都有、設定檔必填也都有值，才算「線索」；
     少一樣就是「待補資料」，要去問客戶。資料都有、只是業務還沒逐欄確認的不算待補資料，
     但仍要確認後才能試算與進入提案（[03:35]，見 advance_stage）。回傳（狀態, 缺的三要素）。"""
     tenant = get_tenant(conn, tenant_id)

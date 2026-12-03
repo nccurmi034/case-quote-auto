@@ -297,8 +297,8 @@ def unassign_source(conn, tenant_id: int, source_id: int, actor: str) -> int:
     """解除歸案：把來源（與其重複轉寄列）放回待歸案。回傳原案件 ID。
 
     - 只能處理本公司、且已歸案的來源；重複轉寄列會改處理它的原始來源。
-    - 該來源已產生、尚未被確認值採用的候選值會一併作廢（刪除）並寫進異動紀錄；
-      只要有任何一筆候選值已被「需求確認」採用，就整個擋住並說明，避免確認值默默失去來源。
+    - 該來源已產生、尚未被確認值採用的擷取結果會一併作廢（刪除）並寫進異動紀錄；
+      只要有任何一筆擷取結果已被「需求確認」採用，就整個擋住並說明，避免確認值默默失去來源。
     """
     src = conn.execute("SELECT * FROM sources WHERE id=? AND tenant_id=?", (source_id, tenant_id)).fetchone()
     if src is None:

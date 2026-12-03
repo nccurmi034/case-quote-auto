@@ -26,7 +26,7 @@
     },
     {
       "code": "start_date",
-      "label": "預計啟動日",
+      "label": "預計開始日",
       "type": "date",
       "required": true
     },

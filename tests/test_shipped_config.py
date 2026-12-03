@@ -100,7 +100,7 @@ def test_case_number_and_lead_status():
     r = C.find_or_create_case(conn, tid, "森果生活", "tsai.yc@senguo.example.com", date(2026, 10, 8), "林佑廷")
     assert C.get_case(conn, tid, r.case_id)["case_no"] == "LY-2610-001"
     status, lead_miss = C.lead_status(conn, CFG, tid, r.case_id)
-    assert status == "待補資料" and set(lead_miss) == {"窗口姓名", "預計啟動日", "預算（未稅）"}
+    assert status == "待補資料" and set(lead_miss) == {"窗口姓名", "預計開始日", "預算（未稅）"}
 
 
 def test_pending_items_only_unfindable():

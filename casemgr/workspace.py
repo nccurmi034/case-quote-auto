@@ -186,7 +186,7 @@ elif page == "新增來源":
         said_on = c4.date_input("發言／來信日期", value=today)
         ref = c5.text_input("來源編號（例如 M24、檔名）")
         body = st.text_area("原文")
-        st.markdown("**從原文擷取的欄位候選值**（未提及的欄位留空）")
+        st.markdown("**從原文擷取的欄位值**（未提及的欄位留空）")
         values = {}
         cols = st.columns(3)
         for i, f in enumerate(fields):
@@ -225,7 +225,7 @@ elif page == "新增來源":
                             st.error(f"{f.label} 不是數字"); continue
                     C.add_candidate(conn, TID, m.case_id, sid, code, v, said_on, body[:200], f.label in approx)
                     n += 1
-                st.success(f"{'建立新案件' if m.created else '歸入既有案件'}，新增 {n} 個候選值。")
+                st.success(f"{'建立新案件' if m.created else '歸入既有案件'}，新增 {n} 個擷取結果。")
             if m.needs_review:
                 st.warning(f"待人工核對：{m.note}")
 
@@ -306,11 +306,11 @@ elif page == "需求確認與補件":
     srcs = case_sources(conn, TID, case["id"])
     if srcs:
         with st.expander(f"此案件的來源（{len(srcs)}）與解除歸案"):
-            st.caption("歸錯案時，可把來源放回待歸案。尚未被需求確認採用的候選值會一併作廢；已被採用的會擋住並提示。")
+            st.caption("歸錯案時，可把來源放回待歸案。尚未被需求確認採用的擷取結果會一併作廢；已被採用的會擋住並提示。")
             for srow in srcs:
                 tag = "　【系統自動歸入】" if srow["auto"] else ""
                 st.text(f"{srow['received_on']}　{srow['kind']}　{safe_text(srow['ref'] or '')}{tag}")
-                ok = st.checkbox("確認要解除這份來源的歸案（已手動擷取、尚未被需求確認採用的候選值會被刪除）", key=f"uok{srow['id']}")
+                ok = st.checkbox("確認要解除這份來源的歸案（已手動擷取、尚未被需求確認採用的擷取結果會被刪除）", key=f"uok{srow['id']}")
                 if st.button("解除歸案", key=f"ub{srow['id']}", disabled=not ok):
                     try:
                         unassign_source(conn, TID, srow["id"], ACTOR)
@@ -475,7 +475,7 @@ elif page == "素材匯入":
     st.caption("文字檔的來源類型與日期會從檔名與內容判斷（筆記_業務_MMDD.txt、錄音_MMDD_HHMM.txt、「錄音日期：」）。"
                "可直接上傳題目的素材 zip，只會匯入資料夾名稱與目前公司相同的檔案。")
     with st.expander("展示用：一鍵載入題目 10/14 資料"):
-        st.caption("依序匯入目前公司的案件追蹤表、訪談素材與業務擷取的候選值，等於在「歷史匯入」「素材匯入」「匯入候選值」"
+        st.caption("依序匯入目前公司的案件追蹤表、訪談素材與業務整理的擷取結果，等於在「歷史匯入」「素材匯入」「匯入擷取結果」"
                    "各手動上傳一次；重複載入不會重複計算。不會寄信、不會建立報價、不會確認任何欄位。")
         gone = missing_demo_files()
         if gone:
@@ -487,7 +487,7 @@ elif page == "素材匯入":
                     res = load_demo(conn, CFG, TID, ACTOR)
                     h = res["history"]
                     st.success(f"追蹤表：新建案件 {h['cases_created']}、歷史報價 {h['quotes']}（重複 {h['duplicates']}）、"
-                               f"追問 {h['followups']}；素材 {res['files']} 個檔案；新案候選值 {len(res['cases'])} 案。"
+                               f"追問 {h['followups']}；素材 {res['files']} 個檔案；新案擷取結果 {len(res['cases'])} 案。"
                                "請到「案件總覽」與「需求確認與補件」查看。")
                     for err in h["errors"]:
                         st.warning(err)
@@ -579,12 +579,12 @@ elif page == "素材匯入":
                         assign_source(conn, TID, srow["id"], ACTOR, company=comp, contact_email=em); st.rerun()
             except C.CaseError as e:
                 st.error(str(e))
-    st.caption("歸案後，到「需求確認與補件」或「新增來源」把信中的需求填成欄位候選值。")
-    st.subheader("匯入擷取候選值檔（JSON）")
+    st.caption("歸案後，到「需求確認與補件」或「新增來源」把信中的需求填成欄位擷取結果。")
+    st.subheader("匯入擷取結果檔（JSON）")
     st.caption("欄位由業務從素材擷取（每個值附原句），系統負責歸案、依來源優先排序、標出衝突與約數、列缺漏與補件信。"
                "匯入後仍要在「需求確認與補件」逐欄確認才能試算。格式見 replay/新案候選_1014.json。")
-    cand_file = st.file_uploader("候選值檔", type=["json"], key="cand_up")
-    if cand_file is not None and st.button("匯入候選值"):
+    cand_file = st.file_uploader("擷取結果檔", type=["json"], key="cand_up")
+    if cand_file is not None and st.button("匯入擷取結果"):
         try:
             plan = json.loads(cand_file.getvalue().decode("utf-8-sig")).get("tenants", {})
             specs = plan.get(tenant["code"], [])

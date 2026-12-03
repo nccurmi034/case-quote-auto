@@ -1,4 +1,4 @@
-"""匯入業務擷取的欄位候選值檔（JSON）。
+"""匯入業務整理的擷取結果檔（JSON）。
 
 新案欄位由業務從來信、錄音逐字稿、筆記中擷取（每個值附原句），系統負責：
 歸案、依來源優先排序、標出衝突與約數、列出缺漏與補件信、試算草稿。
@@ -10,7 +10,7 @@
    "review_note": 需人工核對的原因（可省略）,
    "sources": [{"file": 素材檔名, "candidates": [{"field": 欄位代碼, "value": 值, "quote": 原句, "approximate": true/false}]}]}
 ]}}
-來源檔要先在「素材匯入」匯入；候選值的日期用該來源的發言或來信日期。
+來源檔要先在「素材匯入」匯入；擷取結果的日期用該來源的發言或來信日期。
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from .ingest import assign_source
 
 
 def import_candidates(conn, cfg, tenant_id: int, specs: list[dict], actor: str) -> list[dict]:
-    """依候選值檔建立或歸入案件、把來源歸案、寫入候選值。回傳每案 {case_id, case_no, company, candidates}。"""
+    """依擷取結果檔建立或歸入案件、把來源歸案、寫入擷取結果。回傳每案 {case_id, case_no, company, candidates}。"""
     tenant = C.get_tenant(conn, tenant_id)
     fields = {f.code for f in cfg.all_fields(tenant["industry"])}
     staff = {r["name"] for r in conn.execute("SELECT name FROM staff WHERE tenant_id=? AND active=1", (tenant_id,))}
@@ -59,7 +59,7 @@ def import_candidates(conn, cfg, tenant_id: int, specs: list[dict], actor: str) 
                 C.add_candidate(conn, tenant_id, cid, row["id"], cand["field"], cand["value"], said,
                                 cand.get("quote", ""), bool(cand.get("approximate")))
                 n += 1
-        C.log_event(conn, tenant_id, cid, "匯入擷取候選值", actor, candidates=n)
+        C.log_event(conn, tenant_id, cid, "匯入擷取結果", actor, candidates=n)
         conn.commit()
         case = C.get_case(conn, tenant_id, cid)
         out.append({"case_id": cid, "case_no": case["case_no"], "company": case["company_name"], "candidates": n})

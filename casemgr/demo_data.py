@@ -4,10 +4,10 @@
 按一次就把下列三樣依序匯入目前公司：
 1. 案件追蹤表（歷史案件、歷史報價、追問），欄名對照用 config/history_mapping.json；
 2. 訪談素材 zip（雜信隔離、轉寄去重，只匯入與目前公司同名資料夾的檔案）；
-3. 業務擷取的候選值檔（replay/新案候選_1014.json，只取目前公司的部分）。
+3. 業務整理的擷取結果檔（replay/新案候選_1014.json，只取目前公司的部分）。
 
-做的事與在「歷史匯入」「素材匯入」「匯入候選值」三處手動上傳完全相同，所以重複載入不會重複計算
-（歷史報價以單號、素材以內容指紋、候選值以欄位加值去重）。
+做的事與在「歷史匯入」「素材匯入」「匯入擷取結果」三處手動上傳完全相同，所以重複載入不會重複計算
+（歷史報價以單號、素材以內容指紋、擷取結果以欄位加值去重）。
 不會寄任何信、不會建立報價、不會確認任何欄位：那些是逐字稿要求的人工確認點（[03:35][05:40]）。
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ def missing_demo_files() -> list[str]:
 
 
 def load_demo(conn, cfg, tenant_id: int, actor: str) -> dict:
-    """把 10/14 展示資料載入 tenant_id 這家公司。回傳 {"history": 統計, "files": 檔案數, "cases": 各案候選值數}。"""
+    """把 10/14 展示資料載入 tenant_id 這家公司。回傳 {"history": 統計, "files": 檔案數, "cases": 各案擷取結果數}。"""
     missing = missing_demo_files()
     if missing:
         raise CaseError("找不到展示資料檔：" + "、".join(missing))
