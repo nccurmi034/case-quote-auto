@@ -57,21 +57,47 @@ def _fmt(v: Any, unit: str = "") -> str:
     return f"{v}{(' ' + unit) if unit else ''}"
 
 
+def _derived_label(label: str) -> tuple[str, str]:
+    """衍生值的顯示名稱與單位：「工期（天）」→（工期, 天）；「客服人數」→（客服人數, 人）。"""
+    base, _, rest = label.partition("（")
+    unit = rest.rstrip("）")
+    if unit and len(unit) <= 2 and "／" not in unit:
+        return base, unit
+    return base, "人" if base.endswith(("人數", "人員數")) else ""
+
+
 def item_descriptions(ind, values: Mapping[str, Any], derived: Mapping[str, Any]) -> dict[str, str]:
-    """報價單「數量與說明」：列出每個計價項目公式用到的需求欄位與衍生值（不列單價、成本等內部參數）。"""
+    """報價單「數量與說明」：列出每個計價項目公式用到的需求欄位與衍生值（不列單價、成本等內部參數）。
+    內部分級（規模）改列它所依據的客戶需求（例如來賓人數）；係數類不對客戶顯示。"""
     from .formula import names
     fdefs = {f.code: f for f in ind.fields}
     dlabels = {c: l for c, l, _ in ind.derived}
+    dformulas = {c: f for c, _l, f in ind.derived}
     env = _env(ind, values)
+
+    def field_part(n: str) -> str:
+        if n in fdefs and fdefs[n].type != "bool" and env.get(n) is not None:
+            return f"{fdefs[n].label} {_fmt(env[n], fdefs[n].unit)}"
+        return ""
+
     out = {}
     for code, _label, formula in ind.pricing_items:
-        parts = []
+        parts: list[str] = []
         for n in sorted(names(formula), key=formula.find):
-            if n in dlabels and "係數" not in dlabels[n] and "規模" not in dlabels[n] and n in derived:
-                parts.append(f"{dlabels[n].split('（')[0]} {_fmt(derived[n])}")
-            elif n in fdefs and fdefs[n].type != "bool" and env.get(n) is not None:
-                parts.append(f"{fdefs[n].label} {_fmt(env[n], fdefs[n].unit)}")
-        out[code] = "、".join(parts) or "1 式"     # 規模等內部分級不對客戶顯示；沒有可列的數量就寫「1 式」
+            got: list[str] = []
+            if n in dlabels and n in derived:
+                label = dlabels[n]
+                if "係數" in label:
+                    continue
+                if "規模" in label:      # 規模 1/2/3 是內部分級，客戶看得懂的是它依據的欄位（來賓人數等）
+                    got = [field_part(m) for m in sorted(names(dformulas[n]), key=dformulas[n].find)]
+                else:
+                    base, unit = _derived_label(label)
+                    got = [f"{base} {_fmt(derived[n], unit)}"]
+            else:
+                got = [field_part(n)]
+            parts += [g for g in got if g and g not in parts]
+        out[code] = "、".join(parts) or "1 式"     # 沒有可列的數量就寫「1 式」
     return out
 
 
