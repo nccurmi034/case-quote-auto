@@ -73,3 +73,8 @@ def test_maybe_push_only_when_db_changed_and_records_status(tmp_path, monkeypatc
     assert S.status()["rows"] == 5 and S.status()["last_ok"]
     assert S.maybe_push(db, cfg, lambda: {}, background=False) is False        # 沒有新變動
     assert S.maybe_push(db, None, lambda: {}, background=False) is False       # 未設定
+
+
+def test_view_url_only_accepts_google_sheets():
+    assert S.view_url(lambda k: None).startswith("https://docs.google.com/spreadsheets/")
+    assert S.view_url(lambda k: "https://evil.example.com/spreadsheets/x" if k == "SHEETS_VIEW_URL" else None) is None

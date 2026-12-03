@@ -15,6 +15,9 @@ def admin_portal():
         for k, label in (("restored", "開機還原"), ("last_ok", "最近一次備份成功"), ("last_error", "最近的錯誤")):
             if cloudbackup.status().get(k):
                 st.caption(f"{label}：{cloudbackup.status()[k]}")
+    link = sheetsync.view_url(secret)
+    if link and sheet_settings():
+        st.link_button("開啟 Google 試算表（即時同步的後端資料）", link)
     with st.expander("Google 試算表同步狀態"):
         st.write("已設定" if sheet_settings() else "未設定（SHEETS_WEBHOOK_URL、SHEETS_WEBHOOK_TOKEN）")
         for k, label in (("last_ok", "最近一次同步成功"), ("rows", "同步資料列數"), ("last_error", "最近的錯誤")):

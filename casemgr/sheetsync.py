@@ -35,6 +35,18 @@ def settings(get: Callable[[str], Optional[str]]) -> Optional[dict]:
     return {"url": str(url).strip(), "token": str(token)}
 
 
+DEFAULT_VIEW_URL = "https://docs.google.com/spreadsheets/d/1rtP5EbhGLhmzKpqX8IOFAuW0OAYUTMMJbsnu_ujhw74/edit"
+
+
+def view_url(get: Callable[[str], Optional[str]]) -> Optional[str]:
+    """管理後台「開啟試算表」按鈕的網址；可用 SHEETS_VIEW_URL 覆寫，只接受 Google 試算表網址。"""
+    url = str(get("SHEETS_VIEW_URL") or DEFAULT_VIEW_URL).strip()
+    parsed = urlparse(url)
+    if parsed.scheme == "https" and parsed.hostname == "docs.google.com" and parsed.path.startswith("/spreadsheets/"):
+        return url
+    return None
+
+
 def status() -> dict:
     return dict(_state)
 
