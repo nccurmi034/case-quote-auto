@@ -90,6 +90,15 @@ _STYLES = """
     font-weight: 600;
 }
 
+/* 欄位窄時標籤改成換行，不要被截成「案…」「待…」 */
+[data-testid="stMetricLabel"] p,
+[data-testid="stMetricLabel"] div {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    overflow-wrap: anywhere;
+}
+
 [data-testid="stMetricValue"] {
     color: var(--workspace-ink);
     font-size: clamp(1.35rem, 2.7vw, 2rem);
