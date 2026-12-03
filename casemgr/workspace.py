@@ -16,7 +16,8 @@ from casemgr.backup import make_backup
 from casemgr.costing import case_items, case_scope, confirmed_values, item_descriptions
 from casemgr.demo_data import load_demo, missing_demo_files
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
-from casemgr.extraction import import_candidates
+from casemgr.extraction import import_candidates, save_reply
+from casemgr.replyparse import extract_reply
 from casemgr.fieldio import auto_reason, fmt_value, options_hint, parse_value
 from casemgr.autoassign import safe_text
 from casemgr.ingest import (assign_source, case_sources, cases_signature, ingest_file, ingest_zip, suggest_for_source,
@@ -254,6 +255,56 @@ elif page == "需求確認與補件":
     def _quote_of(v):
         c = next((c for c in (v.candidates or []) if c["id"] == v.suggested_candidate_id), None)
         return c
+
+    with st.expander("客戶回信了？貼上回信，系統先幫你比對欄位"):
+        st.caption("只比對還沒確認的欄位，每個值附原句。你看過、勾選後才加入待確認（不會直接確認）；沒比對到的欄位維持待補。"
+                   "含稅、約數、區間會在備註標出，預設不勾；同一欄有多個值（客戶更正）會全部列出，寫入後在需求確認選一個並寫理由。")
+        rp_text = st.text_area("客戶回信全文", key=f"rpt_{case['id']}", height=160)
+        rp_date = st.date_input("來信日期", value=today, key=f"rpd_{case['id']}")
+        rk = f"rpr_{case['id']}"
+        if st.button("比對欄位", key=f"rpb_{case['id']}"):
+            if not rp_text.strip():
+                st.warning("請先貼上客戶回信全文。")
+            else:
+                targets = [v.field for v in views if v.status != "已確認"]
+                st.session_state[rk] = [e.__dict__ for e in extract_reply(rp_text, targets, rp_date)]
+        found = st.session_state.get(rk)
+        if found is not None:
+            if not found:
+                st.info("沒有比對到任何欄位，請直接在下方表格填寫。")
+            else:
+                fmap = {v.field.code: v.field for v in views}
+                rp_table = pd.DataFrame([{
+                    "採用": not (e["approximate"] or (e["note"] and not e["note"].startswith("同欄多值"))), "欄位": e["label"],
+                    "值": fmt_value(fmap[e["field"]], e["value"]),
+                    "備註": ("約數　" if e["approximate"] else "") + e["note"], "原句": e["quote"]} for e in found])
+                rp_edit = st.data_editor(rp_table, hide_index=True, width="stretch",
+                                         disabled=["欄位", "備註", "原句"],
+                                         column_config={"採用": st.column_config.CheckboxColumn("採用", width="small")},
+                                         key=f"rpe_{case['id']}_{len(found)}")
+                if st.button("加入待確認", type="primary", key=f"rpa_{case['id']}"):
+                    try:
+                        picked = []
+                        for e, (_, row) in zip(found, rp_edit.iterrows()):
+                            if not row["採用"]:
+                                continue
+                            val = parse_value(fmap[e["field"]], row["值"])
+                            if val is None:
+                                raise ValueError(f"「{e['label']}」的值是空的")
+                            picked.append({"field": e["field"], "value": val, "quote": e["quote"],
+                                           "approximate": e["approximate"]})
+                        if not picked:
+                            raise ValueError("沒有勾選任何欄位。")
+                        r = save_reply(conn, CFG, TID, case["id"], rp_text, rp_date, picked, ACTOR)
+                        st.session_state.pop(rk, None)
+                        if r["duplicate"]:
+                            st.session_state["flash_rq"] = "這封回信之前貼過了（重複來源只計一次），沒有重複加入。"
+                        else:
+                            st.session_state["flash_rq"] = f"已加入 {r['added']} 個欄位到待確認，請在下方表格確認。" + (
+                                f"　⚠️這封來信有可疑內容（{r['suspicious']}），請向登記窗口電話核實。" if r["suspicious"] else "")
+                        st.rerun()
+                    except (C.CaseError, ValueError) as ex:
+                        st.error(str(ex))
 
     conflicts = [v for v in views if v.status == "衝突"]
     if conflicts:

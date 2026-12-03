@@ -64,3 +64,32 @@ def import_candidates(conn, cfg, tenant_id: int, specs: list[dict], actor: str) 
         case = C.get_case(conn, tenant_id, cid)
         out.append({"case_id": cid, "case_no": case["case_no"], "company": case["company_name"], "candidates": n})
     return out
+
+
+def save_reply(conn, cfg, tenant_id: int, case_id: int, text: str, received_on: date, items: list[dict],
+               actor: str) -> dict:
+    """把業務貼上的客戶回信存成「客戶來信」來源，並把業務勾選採用的欄位值寫成擷取結果。
+
+    items：[{"field", "value", "quote", "approximate"}]，值已由業務看過、必要時改過。
+    回信全文一定留存（可疑來信也照 detect_suspicious 標記），所以信裡的指令不會被執行。
+    擷取結果仍須在「需求確認與補件」逐欄確認才算數。"""
+    text = (text or "").strip()
+    if not text:
+        raise C.CaseError("請先貼上客戶回信")
+    case = C.get_case(conn, tenant_id, case_id)
+    fields = {f.code for f in cfg.all_fields(C.get_tenant(conn, tenant_id)["industry"])}
+    bad = {i["field"] for i in items} - fields
+    if bad:
+        raise C.CaseError(f"設定檔沒有這些欄位代碼：{'、'.join(sorted(bad))}")
+    sid, dup = C.register_source(conn, tenant_id, case_id, "客戶來信", received_on, text,
+                                 ref=f"貼上回信 {received_on.isoformat()}", sender=case["contact_email"] or "",
+                                 sent_at=received_on.isoformat(), suspicious_patterns=cfg.common.suspicious_patterns)
+    if dup:
+        return {"source_id": sid, "added": 0, "duplicate": True, "suspicious": None}
+    for it in items:
+        C.add_candidate(conn, tenant_id, case_id, sid, it["field"], it["value"], received_on,
+                        it.get("quote", ""), bool(it.get("approximate")))
+    C.log_event(conn, tenant_id, case_id, "貼上客戶回信", actor, source=sid, candidates=len(items))
+    conn.commit()
+    sus = conn.execute("SELECT suspicious_reason FROM sources WHERE id=?", (sid,)).fetchone()[0]
+    return {"source_id": sid, "added": len(items), "duplicate": False, "suspicious": sus}
