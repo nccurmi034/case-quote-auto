@@ -8,6 +8,9 @@ from casemgr.runtime import backup_if_changed, backup_settings, get_conn, secret
 from casemgr.ui import apply_styles
 
 
+BUILD = "2026-12-03 空表欄位修正"
+
+
 def admin_portal():
     render_admin(get_conn(), secret("CASEMGR_ADMIN_PASSWORD_HASH"))
     with st.expander("雲端備份狀態"):
@@ -20,6 +23,7 @@ def admin_portal():
         st.link_button("開啟 Google 試算表（即時同步的後端資料）", link)
     with st.expander("Google 試算表同步狀態"):
         st.write("已設定" if sheet_settings() else "未設定（SHEETS_WEBHOOK_URL、SHEETS_WEBHOOK_TOKEN）")
+        st.caption(f"程式版本：{BUILD}")
         for k, label in (("last_ok", "最近一次同步成功"), ("rows", "同步資料列數"), ("last_error", "最近的錯誤")):
             if sheetsync.status().get(k) not in (None, ""):
                 st.caption(f"{label}：{sheetsync.status()[k]}")
