@@ -208,7 +208,8 @@ def render_admin(conn, admin_hash: Optional[str]) -> None:
 def _account_list(conn) -> None:
     pending = A.list_accounts(conn, A.PENDING)
     active = A.list_accounts(conn, A.ACTIVE)
-    requests, accounts, companies = st.tabs([f"待開通（{len(pending)}）", f"已開通（{len(active)}）", "公司管理"])
+    requests, accounts, create, companies = st.tabs(
+        [f"待開通（{len(pending)}）", f"已開通（{len(active)}）", "建立帳號", "公司管理"])
     with requests:
         if pending:
             st.info("開通前請向員工本人確認申請。開通後即取得名單上的職務權限。")
@@ -235,8 +236,38 @@ def _account_list(conn) -> None:
                 details.caption(f"帳號：{a['username']}{note}")
                 if action.button("停用", key=f"rm_{a['staff_id']}_{a['username']}"):
                     _act(lambda: A.remove_account(conn, a["staff_id"]))
+    with create:
+        _create_account(conn)
     with companies:
         _company_admin(conn)
+
+
+def _create_account(conn) -> None:
+    """管理者直接替名單上的人員建立帳號與初始密碼，建好即可登入。"""
+    flash = st.session_state.pop("_acct_flash", None)
+    if flash:
+        st.success(flash)
+    people = A.list_staff_without_account(conn)
+    if not people:
+        st.info("名單上的在職人員都已有帳號。要新增人員，請先把人員加進「人員名單」並上傳，再回來建立帳號。")
+        return
+    st.caption("選人員、設定帳號與初始密碼，建好就能直接登入。初始密碼請自己輸入，並用安全方式交給本人。")
+    labels = {f"{p['tenant_name']}｜{p['name']}（{p['role']}）": p["staff_id"] for p in people}
+    with st.form("admin_create_account", clear_on_submit=True):
+        who = st.selectbox("人員", list(labels))
+        username = st.text_input("帳號（英文字母、數字、底線、點或減號，3 到 32 字）")
+        password = st.text_input("初始密碼", type="password")
+        again = st.text_input("再輸入一次密碼", type="password")
+        submitted = st.form_submit_button("建立帳號", type="primary", use_container_width=True)
+    if submitted:
+        try:
+            if password != again:
+                raise CaseError("兩次輸入的密碼不一致")
+            A.create_account(conn, labels[who], username, password)
+            st.session_state["_acct_flash"] = f"已建立：{who}，帳號 {A.normalize_username(username)}。"
+            st.rerun()
+        except CaseError as e:
+            st.error(str(e))
 
 
 def _config_dir():

@@ -342,3 +342,26 @@ def test_old_database_is_upgraded(tmp_path):
         cols = {r[1] for r in c.execute("PRAGMA table_info(staff)")}
         assert {"username", "password_hash", "account_status", "account_requested_at"} <= cols
         c.close()
+
+
+def test_admin_creates_account_that_can_log_in(conn):
+    person = next(p for p in A.list_staff_without_account(conn) if p["name"] == "主管B")
+    A.create_account(conn, person["staff_id"], " Boss.B ", PW)
+    user = A.authenticate(conn, "boss.b", PW)
+    assert user["name"] == "主管B"
+    assert all(p["staff_id"] != person["staff_id"] for p in A.list_staff_without_account(conn))
+    with pytest.raises(C.CaseError):
+        A.create_account(conn, person["staff_id"], "other.name", PW)   # 已有帳號
+
+
+def test_admin_create_account_rejects_bad_input_and_duplicates(conn):
+    people = A.list_staff_without_account(conn)
+    first, second = people[0], people[1]
+    with pytest.raises(C.CaseError):
+        A.create_account(conn, first["staff_id"], "ab", PW)            # 帳號太短
+    with pytest.raises(C.CaseError):
+        A.create_account(conn, first["staff_id"], "good.name", "short")  # 密碼太短
+    A.create_account(conn, first["staff_id"], "same.name", PW)
+    with pytest.raises(C.CaseError):
+        A.create_account(conn, second["staff_id"], "same.name", PW)    # 帳號重複
+    assert any(p["staff_id"] == second["staff_id"] for p in A.list_staff_without_account(conn))

@@ -158,6 +158,40 @@ def _account(conn: sqlite3.Connection, staff_id: int) -> sqlite3.Row:
     return row
 
 
+def list_staff_without_account(conn: sqlite3.Connection) -> list[dict]:
+    """名單上在職、還沒有帳號的人員（管理者建立帳號時選用）。"""
+    sql = ("SELECT s.id AS staff_id, t.code AS tenant_code, t.name AS tenant_name, s.name, s.role"
+           " FROM staff s JOIN tenants t ON t.id=s.tenant_id"
+           " WHERE s.active=1 AND s.username IS NULL ORDER BY t.id, s.id")
+    return [dict(r) for r in conn.execute(sql)]
+
+
+def create_account(conn: sqlite3.Connection, staff_id: int, username: str, password: str,
+                   actor: str = ADMIN_NAME) -> None:
+    """管理者替名單上的在職人員直接建立已開通帳號（雲端不開放自助申請時使用）。"""
+    row = conn.execute("SELECT * FROM staff WHERE id=?", (staff_id,)).fetchone()
+    if row is None or not row["active"]:
+        raise CaseError("這位人員不在目前的人員名單上，不能建立帳號")
+    if row["username"]:
+        raise CaseError("這位人員已經有帳號，請先到「已開通」停用後再重建")
+    username = normalize_username(username)
+    if not USERNAME_RE.fullmatch(username):
+        raise CaseError("帳號需為 3 到 32 個字元，只能用英文字母、數字、底線、點或減號")
+    check_new_password(username, password)
+    try:
+        cur = conn.execute(
+            "UPDATE staff SET username=?, password_hash=?, account_status=?, account_requested_at=datetime('now')"
+            " WHERE id=? AND username IS NULL", (username, hash_password(password), ACTIVE, staff_id))
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise CaseError("這個帳號名稱已被使用，請換一個") from None
+    if cur.rowcount != 1:
+        conn.rollback()
+        raise CaseError("這位人員剛剛已被建立帳號，請重新整理")
+    log_event(conn, row["tenant_id"], None, "管理者建立帳號", actor, staff=row["name"], username=username)
+    conn.commit()
+
+
 def approve_account(conn: sqlite3.Connection, staff_id: int, username: str, actor: str = ADMIN_NAME) -> None:
     """開通待開通的帳號。username 用來確認開通的是畫面上看到的那一筆申請。"""
     row = _account(conn, staff_id)
