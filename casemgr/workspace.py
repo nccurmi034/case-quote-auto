@@ -65,6 +65,7 @@ WORKSPACE = {
     "追蹤與報表": {
         "待辦與期限": ("event_upcoming", "檢查需補件、待核准、即將到期及逾期的工作。"),
         "主管週報": ("bar_chart", "檢視指定期間的案件與報價摘要，並下載或寄給主管。"),
+        "資料檢視": ("table_view", "瀏覽目前公司整理好的案件、需求、報價、核准與寄送資料，可下載成 Excel。"),
     },
     "資料與設定": {
         "素材匯入": ("upload_file", "批次匯入來信與訪談素材，並處理待確認的來源。"),
@@ -749,6 +750,22 @@ elif page == "主管週報":
             st.error(str(e))
     st.subheader("週報明細")
     st.components.v1.html(html, height=700, scrolling=True)
+
+# ---------- 資料檢視 ----------
+elif page == "資料檢視":
+    from casemgr.dataview import tenant_tables, to_excel
+    tables = tenant_tables(conn, CFG, TID)
+    st.caption("這裡是目前公司的後端資料（只讀）。報價版本含成本與毛利，屬內部資料，不要轉給客戶。")
+    st.download_button("下載全部資料（Excel，可匯入 Google Sheets）", to_excel(tables),
+                       f"{tenant['code']}_資料_{today:%Y%m%d}.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary")
+    tabs = st.tabs([f"{name}（{len(df)}）" for name, df in tables.items()])
+    for tab, (name, df) in zip(tabs, tables.items()):
+        with tab:
+            if df.empty:
+                st.info("目前沒有資料。")
+            else:
+                st.dataframe(df, hide_index=True, use_container_width=True)
 
 # ---------- 異動紀錄 ----------
 else:

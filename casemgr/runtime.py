@@ -7,6 +7,7 @@ import streamlit as st
 
 from casemgr.auth import apply_account_hashes, registration_enabled
 from casemgr.cases import seed_tenants
+from casemgr import cloudbackup
 from casemgr.config import load_config
 from casemgr.db import connect
 
@@ -31,9 +32,23 @@ def registration_open() -> bool:
     return registration_enabled(secret("CASEMGR_REGISTRATION"))
 
 
+def db_path() -> str:
+    return os.environ.get("CASEMGR_DB", "data/casemgr.db")
+
+
+def backup_settings():
+    return cloudbackup.settings(secret)
+
+
+def backup_if_changed() -> None:
+    """每次畫面更新結束時呼叫：資料庫有變動就背景上傳快照（未設定雲端備份時什麼都不做）。"""
+    cloudbackup.maybe_snapshot(db_path(), backup_settings())
+
+
 @st.cache_resource
 def get_conn():
-    conn = connect(os.environ.get("CASEMGR_DB", "data/casemgr.db"))
+    cloudbackup.restore_if_empty(db_path(), backup_settings())     # 重啟後硬碟是空的，先從備份還原
+    conn = connect(db_path())
     seed_tenants(conn, app_config())
     accounts = secret("accounts")
     if accounts:
