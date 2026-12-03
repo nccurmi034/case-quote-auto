@@ -8,7 +8,7 @@ from casemgr.runtime import backup_if_changed, backup_settings, get_conn, secret
 from casemgr.ui import apply_styles
 
 
-BUILD = "2026-12-03 需求確認簡化"
+BUILD = "2026-12-03 補件信含選填欄位"
 
 
 def admin_portal():

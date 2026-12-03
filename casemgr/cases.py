@@ -393,6 +393,10 @@ def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> d
     confirms = [{"code": v.field.code, "label": v.field.label, "value": v.suggested}
                 for v in field_views(conn, cfg, tenant_id, case_id)
                 if v.status in ("建議值", "衝突") and v.candidates and v.candidates[0]["approximate"]]
+    # 選填但還沒資料的欄位：信本來就要寄時順帶問，客戶方便就回，不回不影響報價
+    optional = [{"code": v.field.code, "label": v.field.label}
+                for v in field_views(conn, cfg, tenant_id, case_id)
+                if not v.field.required and v.status == "缺漏"]
     parts = [f"{case['company_name']} 您好：\n\n感謝您與{tenant['name']}洽詢。為了提供準確報價，"]
     if items:
         parts.append("煩請協助一次提供以下資料：\n" + "\n".join(f"  {i}. {_ask_text(fdefs[m['code']]) if m['code'] in fdefs else m['label']}"
@@ -402,12 +406,16 @@ def render_followup_letter(conn, cfg: Config, tenant_id: int, case_id: int) -> d
                      "\n".join(f"  {i}. {c['label']}：{_show(c['value'])}{(' ' + fdefs[c['code']].unit) if c['code'] in fdefs and fdefs[c['code']].unit and _show(c['value']).replace('.', '', 1).isdigit() else ''}"
                                 + ("" if "待確認" in _show(c["value"]) else "（約）")
                                for i, c in enumerate(confirms, 1)))
+    if optional and (items or confirms):
+        parts.append("以下為選填，方便的話請一併提供，沒有也不影響報價：\n" +
+                     "\n".join(f"  {i}. {_ask_text(fdefs[o['code']]) if o['code'] in fdefs else o['label']}"
+                               for i, o in enumerate(optional, 1)))
     parts.append(f"如有任何問題請直接回覆本信。\n\n{tenant['name']} 業務團隊")
     body = parts[0] + "\n\n".join(parts[1:])
     return {"to": case["contact_email"], "cc": case["owner"],
             "can_send": bool(case["contact_email"]) and bool(items or confirms),
             "phone_todo": not case["contact_email"], "subject": f"[{case['case_no']}] 報價資料補充請求",
-            "body": body, "items": items, "confirms": confirms}
+            "body": body, "items": items, "confirms": confirms, "optional": optional}
 
 
 # ---------- 階段推進 ----------

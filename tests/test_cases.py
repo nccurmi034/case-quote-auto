@@ -51,6 +51,18 @@ def test_no_email_gets_temp_id_and_phone_todo(conn):
     assert letter["phone_todo"] and not letter["can_send"]
 
 
+def test_followup_letter_also_asks_optional_missing_fields(conn):
+    """補件信除了必填缺漏，也把還沒資料的選填欄位列出來（標明選填、不影響報價）；選填不會單獨觸發寄信。"""
+    t = tid(conn, "nixi")
+    r = C.find_or_create_case(conn, t, "沐光科技", "pm@muguang.example", date(2026, 10, 2), "業務B")
+    letter = C.render_followup_letter(conn, CFG, t, r.case_id)
+    required = {i["label"] for i in letter["items"]}
+    assert letter["optional"] and all(o["label"] not in required for o in letter["optional"])
+    assert "以下為選填" in letter["body"]
+    for o in letter["optional"]:
+        assert o["label"] in letter["body"]
+
+
 def test_alias(conn):
     t = tid(conn, "muqi")
     C.add_alias(conn, t, "白日", "白日咖啡", "業務C")
