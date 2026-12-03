@@ -172,3 +172,15 @@ def test_round3_redo_warning_cache_and_confirm_text(app):
     next(c for c in at.checkbox if c.key == f"rk{sid}").check().run()
     assert not next(b for b in at.button if b.key == f"ad{sid}").disabled
     assert unassigned_sources(conn, t)    # 還沒按，仍待歸案
+
+
+def test_requirements_page_is_one_table(app):
+    """需求確認頁：一張可編輯的表、進度條，沒有每欄一個展開區與 JSON 輸入框。"""
+    conn, t = app
+    at = _start()
+    next(b for b in at.button if b.key == "nav_需求確認與補件").click().run()
+    assert not at.exception
+    assert len(at.get("progress")) == 1
+    assert not any(i.label == "確認值（JSON 或文字）" for i in at.text_input)
+    assert any(b.label == "確認勾選的欄位" for b in at.button)
+    assert len(at.get("arrow_data_frame")) + len(at.get("data_editor")) >= 1   # 可編輯的資料表

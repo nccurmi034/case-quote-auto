@@ -17,6 +17,7 @@ from casemgr.costing import case_items, case_scope, confirmed_values, item_descr
 from casemgr.demo_data import load_demo, missing_demo_files
 from casemgr.history import FIELDS as HIST_FIELDS, import_history, load_mapping, mark_anomaly_fixed, read_sheet, save_mapping
 from casemgr.extraction import import_candidates
+from casemgr.fieldio import auto_reason, fmt_value, options_hint, parse_value
 from casemgr.autoassign import safe_text
 from casemgr.ingest import (assign_source, case_sources, cases_signature, ingest_file, ingest_zip, suggest_for_source,
                             unassign_source, unassigned_source_ids, unassigned_sources)
@@ -189,18 +190,26 @@ elif page == "新增來源":
         body = st.text_area("原文")
         st.markdown("**從原文擷取的欄位值**（未提及的欄位留空）")
         values = {}
-        cols = st.columns(3)
-        for i, f in enumerate(fields):
-            col = cols[i % 3]
+
+        def _field_input(f, col):
             if f.type == "enum":
-                v = col.selectbox(f.label, [""] + list(f.options), key=f"f_{f.code}")
-            elif f.type == "multi":
-                v = col.multiselect(f.label, list(f.options), key=f"f_{f.code}")
-            elif f.type == "bool":
-                v = {"": "", "是": True, "否": False}[col.selectbox(f.label, ["", "是", "否"], key=f"f_{f.code}")]
-            else:
-                v = col.text_input(f.label + ("（YYYY-MM-DD）" if f.type == "date" else ""), key=f"f_{f.code}")
-            values[f.code] = (f, v)
+                return col.selectbox(f.label, [""] + list(f.options), key=f"f_{f.code}")
+            if f.type == "multi":
+                return col.multiselect(f.label, list(f.options), key=f"f_{f.code}")
+            if f.type == "bool":
+                return {"": "", "是": True, "否": False}[col.selectbox(f.label, ["", "是", "否"], key=f"f_{f.code}")]
+            return col.text_input(f.label + ("（YYYY-MM-DD）" if f.type == "date" else ""), key=f"f_{f.code}")
+
+        main = [f for f in fields if f.required or f.lead_role]
+        rest = [f for f in fields if not (f.required or f.lead_role)]
+        cols = st.columns(3)
+        for i, f in enumerate(main):
+            values[f.code] = (f, _field_input(f, cols[i % 3]))
+        if rest:
+            with st.expander(f"其他欄位（{len(rest)}，原文有提到才填）"):
+                cols2 = st.columns(3)
+                for i, f in enumerate(rest):
+                    values[f.code] = (f, _field_input(f, cols2[i % 3]))
         approx = st.multiselect("哪些值是約數", [f.label for f in fields])
         if st.form_submit_button("儲存來源並歸案", type="primary"):
             if not company.strip():
@@ -234,35 +243,102 @@ elif page == "新增來源":
 elif page == "需求確認與補件":
     case = case_picker("rq")
     views = C.field_views(conn, CFG, TID, case["id"])
-    for v in views:
-        f = v.field
-        badge = {"已確認": "✅", "建議值": "🟡", "衝突": "🔴", "缺漏": "⚪"}[v.status]
-        title = f"{badge} {f.label}{'（必填）' if f.required else ''}：{v.status}"
-        if v.status == "已確認":
-            title += f" → {v.confirmed}"
-        with st.expander(title, expanded=v.status == "衝突"):
-            if v.note:
-                st.caption(v.note)
-            if v.candidates:
-                st.table(pd.DataFrame([{"值": c["value"], "來源": c["kind"], "編號": c["ref"], "日期": c["said_on"],
-                                        "約數": "是" if c["approximate"] else "", "原句": c["quote"]}
-                                       for c in v.candidates]))
-            default = v.confirmed if v.status == "已確認" else v.suggested
-            raw = st.text_input("確認值（JSON 或文字）", value="" if default is None else json.dumps(default, ensure_ascii=False),
-                                key=f"cv_{case['id']}_{f.code}")
-            reason = st.text_input("採用理由", key=f"cr_{case['id']}_{f.code}")
-            if st.button("確認此欄位", key=f"cb_{case['id']}_{f.code}"):
+    n_ok = sum(v.status == "已確認" for v in views)
+    if st.session_state.get("flash_rq"):
+        st.success(st.session_state.pop("flash_rq"))
+    st.progress(n_ok / len(views), text=f"已確認 {n_ok} / {len(views)} 欄")
+    need = [v.field.label for v in views if v.status != "已確認" and v.field.required]
+    if need:
+        st.caption("還沒確認的必填欄位：" + "、".join(need))
+
+    def _quote_of(v):
+        c = next((c for c in (v.candidates or []) if c["id"] == v.suggested_candidate_id), None)
+        return c
+
+    conflicts = [v for v in views if v.status == "衝突"]
+    if conflicts:
+        st.subheader("先處理衝突（來源的值不一致）")
+        for v in conflicts:
+            f = v.field
+            with st.expander(f"🔴 {f.label}", expanded=True):
+                if v.note:
+                    st.caption(v.note)
+                st.table(pd.DataFrame([{"值": fmt_value(f, c["value"]), "來源": c["kind"], "編號": c["ref"], "日期": c["said_on"],
+                                        "約數": "是" if c["approximate"] else "", "原句": c["quote"]} for c in v.candidates]))
+                labels = list(dict.fromkeys(fmt_value(f, c["value"]) for c in v.candidates))
+                other = "其他（自行輸入）"
+                pick = st.radio("採用哪一個", labels + [other], key=f"cp_{case['id']}_{f.code}", horizontal=True)
+                typed = st.text_input("自行輸入的值", key=f"co_{case['id']}_{f.code}") if pick == other else ""
+                reason = st.text_input("採用理由（必填）", key=f"cr_{case['id']}_{f.code}")
+                if st.button("確認這個值", key=f"cb_{case['id']}_{f.code}"):
+                    try:
+                        if not reason.strip():
+                            raise C.CaseError("請填採用理由，客戶問起來才答得出來")
+                        val = parse_value(f, typed if pick == other else pick)
+                        cid = None
+                        if pick != other:
+                            cid = next(c["id"] for c in v.candidates if fmt_value(f, c["value"]) == pick)
+                        C.confirm_field(conn, CFG, TID, case["id"], f.code, val, ACTOR, reason, cid)
+                        st.rerun()
+                    except (C.CaseError, ValueError) as e:
+                        st.error(str(e))
+
+    todo = [v for v in views if v.status in ("建議值", "缺漏")]
+    done = [v for v in views if v.status == "已確認"]
+    show_done = st.toggle(f"同時顯示已確認的欄位（{len(done)}），可修改", value=False, key=f"sd_{case['id']}")
+    shown = todo + (done if show_done else [])
+    if shown:
+        st.subheader("確認需求欄位")
+        st.caption("直接在「值」欄修改；勾選要確認的列，再按下方按鈕一次確認。系統建議值已先幫你勾好，約數與缺漏欄位需要你自己勾。")
+        rows = []
+        for v in shown:
+            f = v.field
+            c = _quote_of(v)
+            approx = bool(c and c["approximate"])
+            base = v.confirmed if v.status == "已確認" else v.suggested
+            hint = v.note or ""
+            if c:
+                hint = (hint + "　" if hint else "") + f"{c['kind']} {c['said_on']}：{(c['quote'] or '')[:40]}"
+            if approx:
+                hint = "約數，請向客戶確認。" + hint
+            rows.append({"確認": v.status == "建議值" and not approx, "欄位": f.label + ("（必填）" if f.required else ""),
+                         "狀態": v.status, "值": fmt_value(f, base), "依據": hint, "填寫說明": options_hint(f)})
+        table = pd.DataFrame(rows)
+        edited = st.data_editor(table, hide_index=True, width="stretch",
+                                disabled=["欄位", "狀態", "依據", "填寫說明"],
+                                column_config={"確認": st.column_config.CheckboxColumn("確認", width="small"),
+                                               "值": st.column_config.TextColumn("值", width="medium")},
+                                key=f"fe_{case['id']}_{n_ok}_{int(show_done)}")
+        if st.button("確認勾選的欄位", type="primary"):
+            saved, errors = 0, []
+            for v, (_, row) in zip(shown, edited.iterrows()):
+                if not row["確認"]:
+                    continue
+                f = v.field
                 try:
-                    val = json.loads(raw)
-                except json.JSONDecodeError:
-                    val = raw
-                if f.type == "text" or f.type == "email" or f.type == "date" or f.type == "enum":
-                    val = str(val)
-                try:
-                    C.confirm_field(conn, CFG, TID, case["id"], f.code, val, ACTOR, reason, v.suggested_candidate_id)
-                    st.rerun()
-                except C.CaseError as e:
-                    st.error(str(e))
+                    val = parse_value(f, row["值"])
+                    if val is None:
+                        raise ValueError(f"「{f.label}」的值是空的，請先填寫")
+                    base = v.confirmed if v.status == "已確認" else v.suggested
+                    changed = fmt_value(f, val) != fmt_value(f, base) or v.status == "缺漏"
+                    c = _quote_of(v)
+                    hint = f"{c['kind']} {c['said_on']}" if c and not changed else ""
+                    C.confirm_field(conn, CFG, TID, case["id"], f.code, val, ACTOR, auto_reason(changed, hint),
+                                    None if changed else v.suggested_candidate_id)
+                    saved += 1
+                except (C.CaseError, ValueError) as e:
+                    errors.append(str(e))
+            for e in errors:
+                st.error(e)
+            if saved and not errors:
+                st.session_state["flash_rq"] = f"已確認 {saved} 個欄位"
+                st.rerun()
+            elif saved:
+                st.info(f"已確認 {saved} 個欄位，其餘請修正後再按一次。")
+            elif not errors:
+                st.warning("沒有勾選任何欄位。")
+    elif not conflicts:
+        st.success("所有欄位都已確認。")
 
     st.subheader("補件信預覽")
     letter = C.render_followup_letter(conn, CFG, TID, case["id"])
