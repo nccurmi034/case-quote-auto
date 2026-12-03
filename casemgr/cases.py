@@ -261,8 +261,8 @@ def field_views(conn, cfg: Config, tenant_id: int, case_id: int) -> list[FieldVi
         # R03：客戶來信 > 錄音逐字稿 > 業務筆記；同類取日期較新者
         cands.sort(key=lambda c: (SOURCE_PRIORITY[c["kind"]], c["said_on"], c["id"]), reverse=True)
         v = FieldView(f, "缺漏", candidates=cands)
-        if req is not None:
-            v.status, v.confirmed = "已確認", json.loads(req["value"])
+        if req is not None and _is_filled(json.loads(req["value"]), f.type):
+            v.status, v.confirmed = "已確認", json.loads(req["value"])   # 舊資料若有「確認成空白」，不算已確認
         elif f.code == "contact_email" and case["contact_email"]:
             v.status, v.confirmed, v.note = "已確認", case["contact_email"], "歸案時的登記信箱"
         elif f.code == "client_company" and not cands:
@@ -302,6 +302,8 @@ def confirm_field(conn, cfg: Config, tenant_id: int, case_id: int, field: str, v
     fdef = {f.code: f for f in cfg.all_fields(tenant["industry"])}.get(field)
     if fdef is None:
         raise CaseError(f"未知欄位：{field}")
+    if not _is_filled(value, fdef.type):
+        raise CaseError(f"欄位「{fdef.label}」沒有填值，不能確認；沒有資料請留在待補，由補件信向客戶詢問")
     _validate_value(fdef, value)
     ver = conn.execute("SELECT COALESCE(MAX(version),0)+1 AS v FROM requirements WHERE case_id=? AND field=?",
                        (case_id, field)).fetchone()["v"]

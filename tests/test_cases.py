@@ -106,6 +106,21 @@ def test_confirm_rejects_bad_type(conn):
         C.confirm_field(conn, CFG, t, r.case_id, "material_grade", "超高", "業務C")
 
 
+def test_confirm_rejects_blank_and_old_blank_rows_do_not_count(conn):
+    """空白不能「確認」；舊資料若已有確認成空白的紀錄，也不算已確認（預算、開始日仍待補）。"""
+    t = tid(conn, "nixi")
+    r = C.find_or_create_case(conn, t, "沐光科技", "pm@muguang.example", date(2026, 10, 2), "業務B")
+    for blank in ("", None, []):
+        with pytest.raises(C.CaseError):
+            C.confirm_field(conn, CFG, t, r.case_id, "budget", blank, "業務B")
+    conn.execute("INSERT INTO requirements (case_id, field, value, confirmed_by, version) VALUES (?,?,?,?,1)",
+                 (r.case_id, "budget", '""', "業務B"))                 # 模擬舊版留下的空白確認
+    conn.commit()
+    status = {v.field.code: v.status for v in C.field_views(conn, CFG, t, r.case_id)}
+    assert status["budget"] == "缺漏"
+    assert C.confirm_field(conn, CFG, t, r.case_id, "budget", 0, "業務B") is None   # 0 元仍是合法的值
+
+
 def _fill_event_case(conn, t, case_id):
     for f, v in {"contact": "王小姐", "start_date": "2026-11-01", "budget": 75000, "event_date": "2026-11-07",
                  "attendees": 150, "venue": "台北", "service_items": ["舞台"]}.items():
