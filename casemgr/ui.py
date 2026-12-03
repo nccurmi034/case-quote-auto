@@ -101,9 +101,20 @@ _STYLES = """
 
 [data-testid="stMetricValue"] {
     color: var(--workspace-ink);
-    font-size: clamp(1.35rem, 2.7vw, 2rem);
+    font-size: clamp(1.1rem, 2vw, 1.8rem);
     font-weight: 680;
     font-variant-numeric: tabular-nums;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: nowrap;
+}
+
+[data-testid="stMetricValue"] > div,
+[data-testid="stMetricValue"] p {
+    overflow: visible !important;
+    text-overflow: clip !important;
+    white-space: nowrap !important;
+    font-size: inherit !important;
 }
 
 [data-testid="stDataFrame"] {
