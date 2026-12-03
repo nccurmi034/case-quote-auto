@@ -364,7 +364,8 @@ elif page == "報價試算":
                      if v.field.code == "budget" and v.status == "已確認"), None)
     budget = c2.text_input("客戶預算（未稅）", value="" if budget_v is None else str(budget_v))
     try:
-        q = calculate_quote([(r["代碼"], r["項目"], r["金額"]) for _, r in items.iterrows()],
+        q = calculate_quote([(r["代碼"], r["項目"], r["金額"]) for _, r in items.iterrows()
+                             if pd.notna(r["金額"]) or pd.notna(r["項目"])],
                             ind.mgmt_fee_rate, ind.target_margin, ind.min_margin, CFG.common.tax_rate, manual or None)
         m = st.columns(6)
         for col, (k, v) in zip(m, [("成本", q.cost), ("管理費", q.mgmt_fee), ("未稅建議", q.suggested_ex_tax),

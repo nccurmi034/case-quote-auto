@@ -66,3 +66,10 @@ def test_approval_thresholds(margin, total, gm):
 
 def test_call_center_setup_fee_counted_once():
     assert call_center_contract_total(100000, 12, 50000) == 1250000
+
+
+def test_nan_amount_is_pricing_error_not_crash():
+    import pytest
+    from casemgr.pricing import PricingError, calculate_quote
+    with pytest.raises(PricingError):
+        calculate_quote([("a", "x", float("nan"))], "0.1", "0.25", "0.15")

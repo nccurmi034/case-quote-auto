@@ -45,6 +45,13 @@ function doPost(e) {
   }
 }
 
+// 估算文字顯示寬度（像素）：中日韓全形字約 14，其餘約 7。
+function textWidth_(v) {
+  var str = String(v === null || v === undefined ? '' : v), w = 0;
+  for (var k = 0; k < str.length; k++) w += str.charCodeAt(k) > 255 ? 14 : 7;
+  return w;
+}
+
 function write_(sheet, t) {
   var rows = [t.columns].concat(t.rows), width = t.columns.length, n = rows.length;
   if (sheet.getFilter()) sheet.getFilter().remove();
@@ -71,11 +78,12 @@ function write_(sheet, t) {
     else if (/毛利率/.test(c)) col.setNumberFormat('0.0%').setHorizontalAlignment('right');
     else if (/版次|版本|^版$/.test(c)) col.setHorizontalAlignment('center');
   });
-  sheet.autoResizeColumns(1, width);
   for (var i = 1; i <= width; i++) {
-    var w = sheet.getColumnWidth(i);
-    var head = String(t.columns[i - 1]).length * 16 + 52;
-    sheet.setColumnWidth(i, Math.max(head, i === 1 ? 130 : 70, Math.min(w + 28, 380)));
+    var hw = textWidth_(t.columns[i - 1]) * 1.1 + 40;
+    var cw = 0;
+    for (var r = 0; r < t.rows.length && r < 300; r++) cw = Math.max(cw, textWidth_(t.rows[r][i - 1]));
+    cw = Math.min(cw + 24, 380);
+    sheet.setColumnWidth(i, Math.round(Math.max(hw, cw, i === 1 ? 130 : 80)));
   }
   sheet.getRange(1, 1, n, width).createFilter();
 }

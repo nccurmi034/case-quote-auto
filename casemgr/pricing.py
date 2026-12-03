@@ -26,9 +26,12 @@ def _dec(value, name: str) -> Decimal:
     if value is None or value == "":
         raise PricingError(f"{name} 為空值，無法試算")
     try:
-        return Decimal(str(value))
+        d = Decimal(str(value))
     except Exception as exc:  # noqa: BLE001
         raise PricingError(f"{name} 不是合法數字：{value}") from exc
+    if not d.is_finite():  # NaN（表格空白列）或無限大
+        raise PricingError(f"{name} 為空值或不是有限數字，無法試算")
+    return d
 
 
 @dataclass(frozen=True)
