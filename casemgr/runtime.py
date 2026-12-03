@@ -7,7 +7,7 @@ import streamlit as st
 
 from casemgr.auth import apply_account_hashes, registration_enabled
 from casemgr.cases import seed_tenants
-from casemgr import cloudbackup
+from casemgr import cloudbackup, sheetsync
 from casemgr.config import load_config
 from casemgr.db import connect
 
@@ -43,6 +43,23 @@ def backup_settings():
 def backup_if_changed() -> None:
     """每次畫面更新結束時呼叫：資料庫有變動就背景上傳快照（未設定雲端備份時什麼都不做）。"""
     cloudbackup.maybe_snapshot(db_path(), backup_settings())
+    sheetsync.maybe_push(db_path(), sheet_settings(), _sheet_tables)
+
+
+def sheet_settings():
+    return sheetsync.settings(secret)
+
+
+def _sheet_tables() -> dict:
+    """背景執行緒用：另開唯讀連線，產生要推送到試算表的九張表。"""
+    import sqlite3
+    uri = Path(db_path()).resolve().as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=30)
+    con.row_factory = sqlite3.Row
+    try:
+        return sheetsync.build_tables(con, app_config())
+    finally:
+        con.close()
 
 
 @st.cache_resource

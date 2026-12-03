@@ -2,9 +2,9 @@
 
 import streamlit as st
 
-from casemgr import cloudbackup
+from casemgr import cloudbackup, sheetsync
 from casemgr.login_page import render_admin
-from casemgr.runtime import backup_if_changed, backup_settings, get_conn, secret
+from casemgr.runtime import backup_if_changed, backup_settings, get_conn, secret, sheet_settings
 from casemgr.ui import apply_styles
 
 
@@ -15,6 +15,11 @@ def admin_portal():
         for k, label in (("restored", "開機還原"), ("last_ok", "最近一次備份成功"), ("last_error", "最近的錯誤")):
             if cloudbackup.status().get(k):
                 st.caption(f"{label}：{cloudbackup.status()[k]}")
+    with st.expander("Google 試算表同步狀態"):
+        st.write("已設定" if sheet_settings() else "未設定（SHEETS_WEBHOOK_URL、SHEETS_WEBHOOK_TOKEN）")
+        for k, label in (("last_ok", "最近一次同步成功"), ("rows", "同步資料列數"), ("last_error", "最近的錯誤")):
+            if sheetsync.status().get(k) not in (None, ""):
+                st.caption(f"{label}：{sheetsync.status()[k]}")
 
 
 st.set_page_config(page_title="業務案件管理", layout="wide")
