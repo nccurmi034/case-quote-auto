@@ -367,7 +367,8 @@ def _show(v: Any) -> str:
 
 def _ask_text(f) -> str:
     """補件信給客戶看的欄位說法：欄位名稱＋怎麼回答（選項、單位、設定檔說明），避免只丟內部欄位名。"""
-    note = f.note if f.note and "填" not in f.note else ""   # 「未提及填 0」這類是給系統的備註，不寫進客戶信
+    # 「未提及填 0」這類是給系統的備註、「小 ≤200／中…」這類是內部分級門檻，都不寫進客戶信
+    note = f.note if f.note and "填" not in f.note and not any(c in f.note for c in "≤≥<>＜＞") else ""
     if f.type == "bool":
         return f"{f.label}：{note}？請回答 是／否" if note else f"{f.label}（請回答 是／否）"
     hints = []
