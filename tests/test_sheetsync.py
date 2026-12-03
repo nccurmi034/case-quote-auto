@@ -78,3 +78,13 @@ def test_maybe_push_only_when_db_changed_and_records_status(tmp_path, monkeypatc
 def test_view_url_only_accepts_google_sheets():
     assert S.view_url(lambda k: None).startswith("https://docs.google.com/spreadsheets/")
     assert S.view_url(lambda k: "https://evil.example.com/spreadsheets/x" if k == "SHEETS_VIEW_URL" else None) is None
+
+
+def test_empty_tables_keep_headers(tmp_path):
+    cfg = load_config()
+    conn = connect(str(tmp_path / "e.db"))
+    from casemgr.cases import seed_tenants
+    seed_tenants(conn, cfg)
+    tables = S.build_tables(conn, cfg)
+    assert tables["核准紀錄"]["columns"][:3] == ["公司", "報價", "角色"]
+    assert tables["核准紀錄"]["rows"] == []

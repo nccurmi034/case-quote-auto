@@ -36,6 +36,20 @@ def _field_label(x: Any, labels: dict) -> str:
     return labels.get(x, str(x))
 
 
+TABLE_COLUMNS = {
+    "案件總表": ["案號", "客戶", "登記信箱", "負責業務", "階段", "人工核對", "首次接觸日", "建立時間"],
+    "需求確認值": ["案號", "欄位", "確認值", "確認人", "採用理由", "版次", "確認時間"],
+    "擷取結果與原句": ["案號", "欄位", "擷取值", "原句", "發言日", "約數", "來源類型", "來源檔"],
+    "報價版本（內部）": ["案號", "版次", "報價日", "狀態", "成本（內部）", "管理費（內部）", "未稅建議", "未稅底價（內部）",
+                 "採用未稅", "含稅總價", "毛利率（內部）", "所需核准", "建立者", "建立時間"],
+    "核准紀錄": ["報價", "角色", "核准人", "決定", "意見", "時間"],
+    "寄送紀錄": ["案號", "類型", "版本", "收件", "副本", "實際投遞", "主旨", "狀態", "錯誤", "操作者", "時間"],
+    "追問紀錄": ["案號", "補件信寄出日", "回覆期限", "缺漏欄位", "已回覆日"],
+    "歷史報價": ["案號", "報價單號", "報價日", "報價日依據", "寄出日", "核准欄原值", "有核准紀錄", "未稅", "含稅", "異常", "處理日"],
+    "異動紀錄": ["時間", "案號", "事件", "操作者", "內容"],
+}
+
+
 def tenant_tables(conn, cfg, tenant_id: int) -> dict[str, pd.DataFrame]:
     tenant = conn.execute("SELECT * FROM tenants WHERE id=?", (tenant_id,)).fetchone()
     labels = {f.code: f.label for f in cfg.all_fields(tenant["industry"])}
@@ -102,8 +116,10 @@ def tenant_tables(conn, cfg, tenant_id: int) -> dict[str, pd.DataFrame]:
         "內容": _plain(_j(r["detail"], "")),
     } for r in q("SELECT * FROM events WHERE tenant_id=? ORDER BY id DESC LIMIT 2000", tenant_id)])
 
-    return {"案件總表": cases, "需求確認值": req, "擷取結果與原句": cand, "報價版本（內部）": quotes, "核准紀錄": appr,
-            "寄送紀錄": outbox, "追問紀錄": follow, "歷史報價": hist, "異動紀錄": events}
+    out = {"案件總表": cases, "需求確認值": req, "擷取結果與原句": cand, "報價版本（內部）": quotes, "核准紀錄": appr,
+           "寄送紀錄": outbox, "追問紀錄": follow, "歷史報價": hist, "異動紀錄": events}
+    # 沒有資料的表也要保留欄位名稱（否則匯出與試算表同步時整張表只剩空白標題）
+    return {n: (df if len(df.columns) else pd.DataFrame(columns=TABLE_COLUMNS[n])) for n, df in out.items()}
 
 
 def to_excel(tables: dict[str, pd.DataFrame]) -> bytes:

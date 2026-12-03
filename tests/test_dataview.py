@@ -26,7 +26,7 @@ def test_tables_scoped_and_excel_roundtrip(tmp_path):
     data = dv.to_excel(tables)
     book = pd.read_excel(io.BytesIO(data), sheet_name=None)
     assert "案件總表" in book and list(book["案件總表"]["客戶"]) == ["甲公司"]
-    assert "（沒有資料）" in book["核准紀錄"].columns             # 空表也有分頁，不會壞掉
+    assert list(book["核准紀錄"].columns) == dv.TABLE_COLUMNS["核准紀錄"] and book["核准紀錄"].empty   # 空表也有分頁與欄位名稱
 
 
 def test_tables_with_shipped_demo_data(tmp_path):
